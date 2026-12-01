@@ -23,9 +23,16 @@ type Props = {
   currentMediaId: string | null;
   onCurrentChange: (mediaId: string) => void;
   onClose: () => void;
+  enlargePortalTarget?: HTMLElement | null;
 };
 
-export function Stage({ stage, currentMediaId, onCurrentChange, onClose }: Props) {
+export function Stage({
+  stage,
+  currentMediaId,
+  onCurrentChange,
+  onClose,
+  enlargePortalTarget,
+}: Props) {
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -173,7 +180,7 @@ export function Stage({ stage, currentMediaId, onCurrentChange, onClose }: Props
           <div className="stage-enlarged" role="dialog" aria-label={item.caption} onClick={() => setEnlarged(false)}>
             <img src={mediaUrl} alt={item.caption} />
           </div>,
-          document.getElementById("center-col") ?? document.body,
+          enlargePortalTarget ?? document.getElementById("center-col") ?? document.body,
         )}
     </motion.section>
   );

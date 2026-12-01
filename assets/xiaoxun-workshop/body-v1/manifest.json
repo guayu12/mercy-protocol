@@ -1,0 +1,234 @@
+{
+  "version": 1,
+  "revision": "body-p1-02",
+  "canvas": [
+    1536,
+    2048
+  ],
+  "layers": [
+    {
+      "id": "ground",
+      "src": "layers/ground.png",
+      "rect": [
+        546,
+        1084,
+        469,
+        905
+      ],
+      "pivot": [
+        803,
+        1966
+      ],
+      "parent": null,
+      "z": 0
+    },
+    {
+      "id": "root",
+      "src": "layers/root.png",
+      "rect": [
+        541,
+        650,
+        476,
+        509
+      ],
+      "pivot": [
+        802,
+        831
+      ],
+      "parent": "ground",
+      "z": 1
+    },
+    {
+      "id": "torso",
+      "src": "layers/torso.png",
+      "rect": [
+        513,
+        273,
+        550,
+        767
+      ],
+      "pivot": [
+        793,
+        720
+      ],
+      "parent": "root",
+      "z": 2
+    },
+    {
+      "id": "upperArmL",
+      "src": "layers/upperArmL.png",
+      "rect": [
+        843,
+        397,
+        179,
+        391
+      ],
+      "pivot": [
+        862,
+        429
+      ],
+      "parent": "torso",
+      "z": 3
+    },
+    {
+      "id": "forearmL",
+      "src": "layers/forearmL.png",
+      "rect": [
+        902,
+        644,
+        124,
+        112
+      ],
+      "pivot": [
+        976,
+        729
+      ],
+      "parent": "upperArmL",
+      "z": 4
+    },
+    {
+      "id": "upperArmR",
+      "src": "layers/upperArmR.png",
+      "rect": [
+        535,
+        332,
+        154,
+        255
+      ],
+      "pivot": [
+        630,
+        396
+      ],
+      "parent": "torso",
+      "z": 5
+    },
+    {
+      "id": "forearmR",
+      "src": "layers/forearmR.png",
+      "rect": [
+        465,
+        496,
+        207,
+        208
+      ],
+      "pivot": [
+        610,
+        515
+      ],
+      "parent": "upperArmR",
+      "z": 6
+    },
+    {
+      "id": "handR",
+      "src": "layers/handR.png",
+      "rect": [
+        459,
+        563,
+        169,
+        181
+      ],
+      "pivot": [
+        593,
+        580
+      ],
+      "parent": "forearmR",
+      "z": 7
+    },
+    {
+      "id": "pen",
+      "src": "layers/pen.png",
+      "rect": [
+        461,
+        573,
+        182,
+        169
+      ],
+      "pivot": [
+        561,
+        659
+      ],
+      "parent": "handR",
+      "z": 8
+    },
+    {
+      "id": "gripR",
+      "src": "layers/gripR.png",
+      "rect": [
+        525,
+        583,
+        78,
+        88
+      ],
+      "pivot": [
+        561,
+        659
+      ],
+      "parent": "handR",
+      "z": 9
+    },
+    {
+      "id": "head",
+      "src": "layers/head.png",
+      "rect": [
+        531,
+        49,
+        356,
+        319
+      ],
+      "pivot": [
+        753,
+        345
+      ],
+      "parent": "torso",
+      "z": 10
+    },
+    {
+      "id": "handL",
+      "src": "layers/handL.png",
+      "rect": [
+        927,
+        653,
+        132,
+        86
+      ],
+      "pivot": [
+        945,
+        707
+      ],
+      "parent": "forearmL",
+      "z": 11
+    },
+    {
+      "id": "notebook",
+      "src": "layers/notebook.png",
+      "rect": [
+        856,
+        369,
+        309,
+        306
+      ],
+      "pivot": [
+        994,
+        666
+      ],
+      "parent": "handL",
+      "z": 12
+    },
+    {
+      "id": "gripL",
+      "src": "layers/gripL.png",
+      "rect": [
+        959,
+        627,
+        94,
+        81
+      ],
+      "pivot": [
+        994,
+        666
+      ],
+      "parent": "handL",
+      "z": 13
+    }
+  ]
+}

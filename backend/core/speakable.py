@@ -3,6 +3,8 @@
 import re
 import unicodedata
 
+from core.avatar_actions import ActionTags
+
 
 _FENCED_CODE = re.compile(
     r"(?ms)^[ \t]*(?P<fence_run>(?P<fence_char>`|~)(?P=fence_char){2,})"
@@ -103,7 +105,10 @@ def to_speakable(text: str) -> str:
 class SpeechRouter:
     """Incrementally split agent text into cleaned, bounded speech sentences."""
 
-    def __init__(self, turn_id: str, max_chars: int = 300):
+    def __init__(self, turn_id: str, max_chars: int = 300, *, action_ids=()):
+        self._tags = ActionTags()
+        self._allowed_actions = frozenset(action_ids)
+        self._next_action = None
         self.turn_id = turn_id
         self.max_chars = max_chars
         self.raw_full_text = ""
@@ -133,6 +138,8 @@ class SpeechRouter:
             "id": f"{self.turn_id}.{len(self._sentences) + 1}",
             "text": cleaned,
         }
+        if self._next_action is not None:
+            sentence["action_id"], self._next_action = self._next_action, None
         self._sentences.append(sentence)
         self._spoken_text += cleaned
         return sentence
@@ -164,6 +171,20 @@ class SpeechRouter:
 
     def feed(self, delta: str) -> list[dict]:
         """Consume a token delta and return any complete spoken sentences."""
+        emitted = []
+        for control, text in self._tags.feed(delta):
+            if not control:
+                emitted.extend(self._feed_text(text))
+                continue
+            if self._boundary_pending or self._buffer.endswith(("!", "?")):
+                sentence = self._flush_buffer()
+                if sentence:
+                    emitted.append(sentence)
+            if not self._buffer.strip() and text in self._allowed_actions and not self._next_action:
+                self._next_action = text
+        return emitted
+
+    def _feed_text(self, delta: str) -> list[dict]:
         self.raw_full_text += delta
         emitted: list[dict] = []
         if self._overflowed:
@@ -221,10 +242,13 @@ class SpeechRouter:
 
     def flush_pending(self) -> list[dict]:
         """Flush text accumulated before a tool boundary."""
-        if self._overflowed or not self._buffer:
-            return []
-        sentence = self._flush_buffer()
-        return [sentence] if sentence else []
+        sentences = self._feed_text(self._tags.finish())
+        if not self._overflowed and self._buffer:
+            sentence = self._flush_buffer()
+            if sentence:
+                sentences.append(sentence)
+        self._next_action = None
+        return sentences
 
     def finish(self) -> dict:
         """Flush any remaining text and return the complete turn summary."""

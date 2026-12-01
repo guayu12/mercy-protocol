@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "characterId": "xiaoxun",
+  "source": "docs/characters/assets/xiaoxun_sheet_1.png",
+  "rightsNote": "原案标注为非官方原创角色设定。裁图供 Mercy Protocol 本地 M1 原型与评审使用，外部分发权待确认。",
+  "framing": {
+    "portrait": { "width": 440, "height": 420, "eyes": [220, 157], "baseline": 420 },
+    "comic": { "width": 360, "height": 444, "baseline": 444 }
+  },
+  "frames": {
+    "strict": {
+      "path": "strict.png",
+      "emotion": "strict",
+      "shot": "portrait",
+      "sourceRegion": [713, 127, 1074, 479],
+      "alt": "小寻指向活页本上的缺失条件",
+      "props": { "book": { "pose": "offered", "tab": "condition" } }
+    },
+    "flustered": {
+      "path": "flustered.png",
+      "emotion": "flustered",
+      "shot": "portrait",
+      "sourceRegion": [57, 487, 363, 829],
+      "alt": "小寻发现疏漏后睁大眼睛，笔停在手里",
+      "props": { "book": { "pose": "open" }, "pen": { "pose": "held" } }
+    },
+    "busy": {
+      "path": "busy.png",
+      "emotion": "busy",
+      "shot": "portrait",
+      "sourceRegion": [728, 489, 1068, 830],
+      "alt": "小寻抱着一叠纸，举起写着稍等一下的牌",
+      "props": { "waitSign": true }
+    },
+    "note-pause": {
+      "path": "note-pause.png",
+      "emotion": "thinking",
+      "shot": "comic",
+      "sourceRegion": [18, 923, 365, 1367],
+      "alt": "小寻停笔，纸面上只有她的蓝色推导",
+      "props": {
+        "book": { "pose": "open", "tab": "conclusion", "pageId": "your-annotation", "blueNoteRef": "original-derivation" },
+        "pen": { "pose": "held" },
+        "cup": { "pose": "onTable" }
+      }
+    },
+    "note-missing-condition": {
+      "path": "note-missing-condition.png",
+      "emotion": "flustered",
+      "shot": "comic",
+      "sourceRegion": [378, 923, 702, 1367],
+      "alt": "对方在蓝色推导旁用暖色补出边界条件，小寻怔住",
+      "props": {
+        "book": { "pose": "open", "tab": "condition", "pageId": "your-annotation", "blueNoteRef": "original-derivation", "amberNoteRef": "boundary-condition" },
+        "cup": { "pose": "onTable" }
+      }
+    },
+    "note-retain-annotation": {
+      "path": "note-retain-annotation.png",
+      "emotion": "grateful",
+      "shot": "comic",
+      "sourceRegion": [714, 923, 1070, 1367],
+      "alt": "小寻划掉旧的蓝色结论，保留旁边的暖色边界条件",
+      "props": {
+        "book": { "pose": "offered", "tab": "verify", "pageId": "your-annotation", "blueNoteRef": "crossed-out-conclusion", "amberNoteRef": "boundary-condition" },
+        "pen": { "pose": "held" },
+        "cup": { "pose": "onTable" }
+      }
+    }
+  }
+}

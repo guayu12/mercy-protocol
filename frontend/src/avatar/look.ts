@@ -117,14 +117,21 @@ export function applyMToonLook(vrm: VRM, look: LookSpec) {
 
 const BACKDROP_FRAG = /* glsl */ `
 uniform vec3 uCenter, uEdge, uGlow, uBokehColor;
-uniform float uGlowStrength, uBokeh, uTime, uAspect;
+uniform float uGlowStrength, uBokeh, uTime, uAspect, uStage;
 varying vec2 vUv;
 float hash(float n) { return fract(sin(n) * 43758.5453); }
 void main() {
-    vec2 p = vUv - vec2(0.5, 0.56);
-    float d = length(p * vec2(min(uAspect, 1.6), 1.25));
+    vec2 p = vUv - vec2(0.5, mix(0.56, 0.50, uStage));
+    float d = length(p * vec2(min(uAspect, 1.6), mix(1.25, 1.12, uStage)));
     vec3 col = mix(uCenter, uEdge, smoothstep(0.02, 0.62, d));
-    col += uGlow * uGlowStrength * exp(-d * d * 14.0);
+    col += uGlow * uGlowStrength * exp(-d * d * mix(14.0, 9.5, uStage));
+    if (uStage > 0.001) {
+        vec2 fp = (vUv - vec2(0.5, 0.19)) * vec2(min(uAspect, 1.8) * 1.15, 5.4);
+        float floorEllipse = exp(-dot(fp, fp) * 1.8);
+        float horizonBand = exp(-pow((vUv.y - 0.21) * 11.0, 2.0)) * (1.0 - smoothstep(0.18, 0.52, abs(vUv.x - 0.5)));
+        col += uGlow * uStage * (floorEllipse * 0.09 + horizonBand * 0.045);
+        col = mix(col, uEdge * 0.82, uStage * (1.0 - smoothstep(0.0, 0.20, vUv.y)) * 0.45);
+    }
     for (int i = 0; i < 14; i++) {
         float fi = float(i);
         vec2 c = vec2(hash(fi * 7.1), 0.15 + 0.8 * hash(fi * 3.7));
@@ -146,6 +153,7 @@ export function createBackdrop() {
         uCenter: { value: new THREE.Color() }, uEdge: { value: new THREE.Color() },
         uGlow: { value: new THREE.Color() }, uBokehColor: { value: new THREE.Color() },
         uGlowStrength: { value: 0 }, uBokeh: { value: 0 }, uTime: { value: 0 }, uAspect: { value: 1 },
+        uStage: { value: 0 },
     };
     const mat = new THREE.ShaderMaterial({
         uniforms,

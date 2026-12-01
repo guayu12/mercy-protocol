@@ -60,6 +60,7 @@ def boundaries_to_visemes(boundaries: list[dict]) -> list[dict]:
 
 
 async def synthesize(text: str, voice: str = VOICE) -> dict:
+    """Synthesize with a resolved provider voice, or the legacy configured voice."""
     communicate = edge_tts.Communicate(text, voice, boundary="WordBoundary")
     audio = bytearray()
     boundaries: list[dict] = []

@@ -38,6 +38,7 @@ from core.agent.graph import (
 )
 from core import media_store, session_store, speech_queue, usage_stats
 from core.gemini_file_cache import cleanup_gemini_files, gemini_file_cleanup_loop
+from core.personas import resolve_turn_persona, resolve_voice
 from core.provider_errors import classify as classify_provider_error
 from core.runtime import load_snapshot
 from core.runtime_config import current_config
@@ -221,6 +222,10 @@ class ChatRequest(BaseModel):
     attachments: list[str] = Field(default_factory=list)
     screen_state: Optional[ScreenState] = None
     interrupted: Optional[Interrupted] = None
+    avatar_action_ids: list[str] = Field(default_factory=list)
+    persona_id: str | None = None
+    voice_id: str | None = None
+    mode: Literal["investigation", "chat"] | None = None
 
 
 def _require_allowed_origin(request: Request) -> None:
@@ -316,6 +321,18 @@ async def chat_endpoint(request: ChatRequest):
     """
     Streams spoken sentences, reports, status and tool events as Server-Sent Events.
     """
+    turn_options = {}
+    if (
+        request.persona_id is not None
+        or request.voice_id is not None
+        or request.mode is not None
+    ):
+        turn_options = {
+            "turn_persona": resolve_turn_persona(request.persona_id, request.voice_id),
+            "mode": request.mode,
+        }
+    if request.avatar_action_ids:
+        turn_options["avatar_action_ids"] = tuple(request.avatar_action_ids)
     screen_state = {}
     if request.screen_state is not None:
         screen_state = request.screen_state.model_dump()
@@ -334,6 +351,7 @@ async def chat_endpoint(request: ChatRequest):
                 request.interrupted.model_dump() if request.interrupted else None,
                 request.attachments,
                 request.model_tier,
+                **turn_options,
             ):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except Exception as error:
@@ -355,6 +373,8 @@ async def chat_endpoint(request: ChatRequest):
                 "type": "error",
                 "message": f"模型调用失败：{classified.message}",
             }
+            if status == 503:
+                error_event["reason"] = "service_overload"
             yield f"data: {json.dumps(error_event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
@@ -531,6 +551,7 @@ async def get_media(media_id: str, request: Request):
 
 class SpeechRequest(BaseModel):
     text: str
+    voice_id: str | None = None
 
 
 @app.post("/api/speech")
@@ -539,16 +560,20 @@ async def speech_endpoint(req: SpeechRequest):
     text = to_speakable(req.text)
     if not text:
         raise HTTPException(status_code=400, detail="Speech text is empty after cleaning")
-    return await synthesize(text)
+    if req.voice_id is None:
+        return await synthesize(text)
+    return await synthesize(text, voice=resolve_voice(req.voice_id))
 
 
 @app.get("/api/speech/{sentence_id}")
 async def sentence_speech_endpoint(sentence_id: str):
     """Synthesize a sentence previously emitted by the chat stream."""
-    text = speech_queue.get_sentence(sentence_id)
-    if text is None:
+    sentence = speech_queue.get_sentence_entry(sentence_id)
+    if sentence is None:
         raise HTTPException(status_code=404, detail="Speech sentence not found")
-    return await synthesize(text)
+    if sentence.persona is None:
+        return await synthesize(sentence.text)
+    return await synthesize(sentence.text, voice=sentence.persona.voice)
 
 
 @app.get("/api/session/{thread_id}")

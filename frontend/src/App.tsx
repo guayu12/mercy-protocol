@@ -1,30 +1,52 @@
 import {
-  ArrowDown,
   ChevronDown,
   FileText,
-  Image as ImageIcon,
-  Mic,
-  Send,
+  LayoutGrid,
+  MessageSquare,
   Settings,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
-import ReactMarkdown, {
-  type Components,
-} from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { AnimatePresence } from "framer-motion";
-import { VRMAvatar, type Quality, type Speech } from "./VRMAvatar";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { type AvatarState, type Quality, type Speech } from "./VRMAvatar";
+import {
+  BUILTIN_AVATARS,
+  DEFAULT_AVATAR_ID,
+  createLocalVrmAvatar,
+} from "./avatar/registry";
+import type {
+  AvatarActionCue,
+  AvatarEmotion,
+  AvatarProfile,
+} from "./avatar/types";
+import { XIAOXUN_REPLAY_ACTION, XIAOXUN_REPLAY_BEATS } from "./avatar/xiaoxun";
+import { holdFrame, readSpeech, SpeechPlayer, synthesizeLine } from "./avatar/speechPlayer";
+import { listeningLine, listeningSpeech } from "./avatar/xiaoxun3d";
+import { useAvatarSelection } from "./avatar/useAvatarSelection";
 import { Stage, type MediaStageData } from "./Stage";
 import { API_BASE } from "./api";
 import { ModelSettings, type EditableConfig } from "./ModelSettings";
-import {
-  markdownUrlTransform,
-  ReportSources,
-  reportImage,
-  reportLink,
-  reportTextLink,
-} from "./reportMarkdown.mjs";
+import { getChatTransport } from "./chat/chatModeTransport";
+import type {
+  AppMode,
+  BackendState,
+  ChatEvent,
+  DialogueMessage,
+  Report,
+  SpeechSentence,
+  UploadedAttachment,
+} from "./chat/types";
+import { SentenceActions } from "./chat/sentenceActions";
+import { showsHands } from "./avatar/publicMotionCatalog";
+import { spokenActions, vrmMenu } from "./avatar/actionMenu";
+import { actionLabels, researchActions, type HumanoidActionId } from "./avatar/humanoidActions";
+import { BODY_ACTIONS, BODY_LABELS, isBodyAction } from "./avatar/xiaoxun/bodyMotion";
+import { AvatarHost } from "./components/AvatarHost";
+import { AvatarSwitcher } from "./components/AvatarSwitcher";
+import { ChatComposer } from "./components/ChatComposer";
+import { ReportFeed } from "./components/ReportFeed";
+import { ReportModal } from "./components/ReportModal";
 import "./App.css";
 
 const QUALITY_OPTIONS: { value: Quality; label: string }[] = [
@@ -33,43 +55,7 @@ const QUALITY_OPTIONS: { value: Quality; label: string }[] = [
   { value: "high", label: "高" },
 ];
 
-const ASSISTANT_NAME = "Aura";
-type DialogueMessage = {
-  id: string;
-  role: "user" | "assistant" | "system";
-  content: string;
-  createdAt: number;
-  turnId?: string;
-  attachments?: Array<{
-    media_id: string;
-    kind: "image" | "video" | "document";
-    filename: string;
-  }>;
-  interrupted?: boolean;
-};
-
-type UploadedAttachment = {
-  media_id: string;
-  kind: "image" | "video" | "document";
-  mime: string;
-  src: string;
-  caption: string;
-  filename: string;
-  previewUrl: string | null;
-};
-
-type ReportSource = { number: number; title: string; url: string };
-
-type Report = {
-  report_id: string;
-  title: string;
-  query: string;
-  markdown: string;
-  created_at: number;
-  complete?: boolean;
-  link_policy?: "open" | "sources_only";
-  sources?: ReportSource[];
-};
+const MODE_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 type LogEntry = {
   ts: number;
@@ -109,60 +95,11 @@ type UsageSnapshot = {
   }>;
 };
 
-type SpeechSentence = {
-  turn_id: string;
-  id: string;
-  text: string;
-};
+type RetryInput = { message: string; attachments: UploadedAttachment[] };
 
 type SpeechFetch = {
   controller: AbortController;
   promise: Promise<Speech>;
-};
-
-type ChatEvent =
-  | { type: "turn"; turn_id: string }
-  | { type: "status"; state: string; label?: string }
-  | { type: "tool"; name: string; status: string }
-  | ({ type: "speech.sentence" } & SpeechSentence)
-  | {
-      type: "report.open";
-      report_id: string;
-      title: string;
-      query: string;
-      link_policy?: "open" | "sources_only";
-      sources?: ReportSource[];
-    }
-  | { type: "report.delta"; report_id: string; markdown: string }
-  | { type: "report.done"; report_id: string }
-  | { type: "report.highlight"; report_id: string; anchor: string }
-  | ({ type: "stage.show" } & MediaStageData)
-  | { type: "stage.clear" }
-  | { type: "done"; turn_id: string; spoken_text: string }
-  | { type: "error"; message: string };
-
-type BackendState = "idle" | "thinking" | "working";
-
-const markdownComponents: Components = {
-  a: reportLink,
-  img: reportImage,
-  code: ({ children, className }) =>
-    className ? (
-      <code className={className}>{children}</code>
-    ) : (
-      <code className="inline-code">{children}</code>
-    ),
-  pre: ({ children }) => <pre className="md-code">{children}</pre>,
-  table: ({ children }) => (
-    <div className="table-wrap">
-      <table className="md-table">{children}</table>
-    </div>
-  ),
-};
-
-const sourcesOnlyMarkdownComponents: Components = {
-  a: reportTextLink,
-  img: reportImage,
 };
 
 function makeId(prefix: string) {
@@ -270,14 +207,6 @@ function isAbortError(error: unknown) {
   return error instanceof Error && error.name === "AbortError";
 }
 
-function decodeAudio(audio: string, mime: string, visemes: Speech["visemes"]): Speech {
-  const bytes = Uint8Array.from(atob(audio), (character) => character.charCodeAt(0));
-  return {
-    audioUrl: URL.createObjectURL(new Blob([bytes], { type: mime })),
-    visemes,
-  };
-}
-
 export function App() {
   const [sessionId] = useState(() => {
     const saved = localStorage.getItem("mercy.threadId");
@@ -291,13 +220,18 @@ export function App() {
   const [stage, setStage] = useState<MediaStageData | null>(null);
   const [stageCurrentMediaId, setStageCurrentMediaId] = useState<string | null>(null);
   const [isReportExpanded, setIsReportExpanded] = useState(false);
-  const [isNarrow, setIsNarrow] = useState(window.innerWidth < 1100);
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const isNarrow = viewportWidth <= 1100;
   const [isListening, setIsListening] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [hasQueuedSpeech, setHasQueuedSpeech] = useState(false);
   const [speech, setSpeech] = useState<Speech | null>(null);
-  const [subtitle, setSubtitle] = useState("");
+  const [caption, setCaption] = useState<{ source: "chat" | "performance"; text: string } | null>(null);
+  const subtitle = caption?.text ?? "";
+  const clearPerformanceCaption = useCallback(() => {
+    setCaption(current => current?.source === "performance" ? null : current);
+  }, []);
   const [backendState, setBackendState] = useState<BackendState>("idle");
   const [workingLabel, setWorkingLabel] = useState("");
   const [backendConnected, setBackendConnected] = useState(false);
@@ -322,14 +256,61 @@ export function App() {
     anchor: string;
     nonce: number;
   } | null>(null);
+  const [retry, setRetry] = useState<{ noticeId: string; input: RetryInput } | null>(null);
   const [messages, setMessages] = useState<DialogueMessage[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [hasUnreadReports, setHasUnreadReports] = useState(false);
-  const [isAvatarLoaded, setIsAvatarLoaded] = useState(false);
+  const [appMode, setAppMode] = useState<AppMode>(() =>
+    new URLSearchParams(location.search).get("xiaoxunPilot") === "1"
+      || sessionStorage.getItem("mercy.appMode") === "chat" ? "chat" : "investigation");
+  const selection = useAvatarSelection(appMode);
+  const isAvatarLoaded = selection.loaded;
+  const [avatars, setAvatars] = useState<AvatarProfile[]>(() => [...BUILTIN_AVATARS]);
+  const [avatarSwitcherOpen, setAvatarSwitcherOpen] = useState(false);
+  const [bodyReset, setBodyReset] = useState(0);
+  const [avatarActionCue, setAvatarActionCue] = useState<AvatarActionCue | null>(null);
+  const [avatarEmotion, setAvatarEmotion] = useState<AvatarEmotion | undefined>(undefined);
+  const [previewDock, setPreviewDock] = useState<HTMLDivElement | null>(null);
+  const [importedFaceFolder, setImportedFaceFolder] = useState<File[]>();
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [historyPreference, setChatHistoryOpen] = useState<boolean>();
+  const compactBodyStage = viewportWidth <= 600 && appMode === "chat" && selection.active.personaId === "xiaoxun";
+  const chatHistoryOpen = historyPreference ?? (messages.length > 0 && !compactBodyStage);
+
+  const activeAvatar = selection.active;
+  const switchingAvatar = selection.request.profile !== activeAvatar && !isAvatarLoaded;
+  const supportedActions = selection.capabilities?.supportedActions ?? [];
+  const renderer = activeAvatar.variants?.[appMode]?.renderer ?? activeAvatar.renderer;
+  const ids = isAvatarLoaded && !switchingAvatar ? spokenActions(renderer,appMode,selection.capabilities) : [];
+  const liveActionIds = useRef(ids);
+  liveActionIds.current = ids;
+  const sentenceActions = useRef<SentenceActions | null>(null);
+  const missingFrames = selection.capabilities?.missingFrames ?? [];
+  const canRaiseSign = useRef(false);
+  canRaiseSign.current = isAvatarLoaded && supportedActions.includes("raiseWaitSign");
+  const [performing, setPerforming] = useState<"preview" | "replay" | null>(null);
+  const [listeningAfterCancel, setListeningAfterCancel] = useState(false);
+  const [performanceNotice, setPerformanceNotice] = useState("");
+  const [player] = useState(() => new SpeechPlayer());
+  const performanceRun = useRef<AbortController | null>(null);
+  const quietResearchTurn = useRef(false);
+  const chatPlayback = useRef<AbortController | null>(null);
+  const assistantName = activeAvatar.nickname || activeAvatar.name;
+
+  const localVrmUrlsRef = useRef(new Set<string>());
+  useEffect(() => {
+    const urls = localVrmUrlsRef.current;
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
+    };
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const reportListRef = useRef<HTMLDivElement>(null);
   const dialogueListRef = useRef<HTMLDivElement>(null);
+  const chatDialogueListRef = useRef<HTMLDivElement>(null);
+  const appModeRef = useRef<AppMode>(appMode);
   const logFeedRef = useRef<HTMLDivElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const drawerOpenerRef = useRef<HTMLButtonElement | null>(null);
@@ -347,11 +328,6 @@ export function App() {
   const speechCacheRef = useRef(new Map<string, Speech>());
   const speechFetchesRef = useRef(new Map<string, SpeechFetch>());
   const speechFailuresRef = useRef(new Set<string>());
-  const currentPlaybackRef = useRef<{ sentence: SpeechSentence; audio: Speech } | null>(null);
-  const speechWatchdogRef = useRef<number | null>(null);
-  const speechMetadataTimeoutRef = useRef<number | null>(null);
-  const speechMetadataProbeRef = useRef<HTMLAudioElement | null>(null);
-  const handleAudioEndRef = useRef<() => void>(() => undefined);
   const isPumpingRef = useRef(false);
   const audioEpochRef = useRef(0);
   const highlightTimersRef = useRef(
@@ -360,10 +336,12 @@ export function App() {
   const reportHighlightNonceRef = useRef(0);
 
   const addSystemNotice = useCallback((content: string) => {
+    const id = makeId("notice");
     setMessages((previous) => [
       ...previous,
-      { id: makeId("notice"), role: "system", content, createdAt: Date.now() },
+      { id, role: "system", content, createdAt: Date.now() },
     ]);
+    return id;
   }, []);
 
   const getSpeechAudio = useCallback((sentenceId: string) => {
@@ -375,17 +353,10 @@ export function App() {
 
     const controller = new AbortController();
     const promise = fetch(`${API_BASE}/api/speech/${encodeURIComponent(sentenceId)}`, {
-      signal: controller.signal,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
     })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Speech request failed: ${response.status}`);
-        const payload = (await response.json()) as {
-          audio: string;
-          mime: string;
-          visemes: Speech["visemes"];
-        };
-        if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
-        const audio = decodeAudio(payload.audio, payload.mime, payload.visemes);
+      .then(readSpeech)
+      .then((audio) => {
         if (controller.signal.aborted) {
           URL.revokeObjectURL(audio.audioUrl);
           throw new DOMException("Aborted", "AbortError");
@@ -413,154 +384,92 @@ export function App() {
     void getSpeechAudio(next.id).catch(() => undefined);
   }, [getSpeechAudio]);
 
-  const clearSpeechMetadataProbe = useCallback(() => {
-    if (speechMetadataTimeoutRef.current !== null) {
-      window.clearTimeout(speechMetadataTimeoutRef.current);
-      speechMetadataTimeoutRef.current = null;
+  const cancelAvatarAction = useCallback(() => {
+    quietResearchTurn.current = false;
+    sentenceActions.current = null;
+    setBodyReset(value => value + 1);
+    const interrupted = performanceRun.current;
+    if (interrupted) {
+      setListeningAfterCancel(true);
+      interrupted.abort();
+      performanceRun.current = null;
+      setSpeech(null);
+      setIsAudioPlaying(false);
     }
-    const probe = speechMetadataProbeRef.current;
-    if (probe) {
-      probe.onloadedmetadata = null;
-      probe.onerror = null;
-      probe.pause();
-      probe.removeAttribute("src");
-      probe.load();
-      speechMetadataProbeRef.current = null;
-    }
-  }, []);
+    setPerforming(null);
+    clearPerformanceCaption();
+    setAvatarActionCue(null);
+    setAvatarEmotion(undefined);
+    setPerformanceNotice("");
+    return Boolean(interrupted);
+  }, [clearPerformanceCaption]);
 
   const pumpSpeechQueue = useCallback(async () => {
-    if (isPumpingRef.current || currentPlaybackRef.current) return;
-    const sentence = speechQueueRef.current.shift();
-    if (!sentence) {
-      setHasQueuedSpeech(false);
-      if (!requestControllerRef.current) activeTurnIdRef.current = null;
-      return;
-    }
-
-    const epoch = audioEpochRef.current;
+    if (isPumpingRef.current) return;
     isPumpingRef.current = true;
-    setSubtitle(sentence.text);
+    const epoch = audioEpochRef.current;
+    const controller = new AbortController();
+    chatPlayback.current = controller;
     try {
-      if (!speechFailuresRef.current.has(sentence.id)) {
-        const audio = await getSpeechAudio(sentence.id);
-        if (epoch !== audioEpochRef.current) return;
-        speechCacheRef.current.delete(sentence.id);
-        const spoken = spokenSentenceIdsRef.current.get(sentence.turn_id) ?? [];
-        if (!spoken.includes(sentence.id)) {
-          spoken.push(sentence.id);
+      while (!controller.signal.aborted) {
+        const sentence = speechQueueRef.current.shift();
+        if (!sentence) break;
+        setCaption({ source: "chat", text: sentence.text });
+        const motion = sentenceActions.current;
+        let owned: Speech | undefined;
+        try {
+          if (speechFailuresRef.current.delete(sentence.id)) throw new Error("语音预取失败");
+          const audio = await getSpeechAudio(sentence.id);
+          controller.signal.throwIfAborted();
+          speechCacheRef.current.delete(sentence.id);
+          owned = audio;
+          setSpeech(audio);
+          prefetchNextSentence();
+          await player.play(audio, controller.signal, () => {
+            setIsAudioPlaying(true);
+            if (sentenceActions.current === motion) motion?.start(sentence.turn_id,sentence.id);
+          });
+          if (controller.signal.aborted) return;
+          const spoken = spokenSentenceIdsRef.current.get(sentence.turn_id) ?? [];
+          if (!spoken.includes(sentence.id)) spoken.push(sentence.id);
           spokenSentenceIdsRef.current.set(sentence.turn_id, spoken);
+        } catch {
+          if (controller.signal.aborted) return;
+          speechFailuresRef.current.delete(sentence.id);
+          addSystemNotice("本句语音不可用，已保留字幕。");
+        } finally {
+          motion?.end(sentence.turn_id,sentence.id);
+          setAvatarActionCue(cue => cue?.turnId === sentence.turn_id && cue.sentenceId === sentence.id ? null : cue);
+          if (owned) URL.revokeObjectURL(owned.audioUrl);
         }
-        currentPlaybackRef.current = { sentence, audio };
-        setSubtitle(sentence.text);
-        setIsAudioPlaying(true);
-        setHasQueuedSpeech(true);
-        setSpeech(audio);
-        const lastVisemeEnd = audio.visemes.reduce(
-          (latestEnd, cue) => Math.max(latestEnd, cue.end),
-          0,
-        );
-        const handedAt = performance.now();
-        clearSpeechMetadataProbe();
-        const probe = new Audio(audio.audioUrl);
-        probe.preload = "metadata";
-        speechMetadataProbeRef.current = probe;
-        let metadataHandled = false;
-        const scheduleWatchdog = (audioDuration: number) => {
-          if (metadataHandled) return;
-          metadataHandled = true;
-          clearSpeechMetadataProbe();
-          if (
-            epoch !== audioEpochRef.current ||
-            currentPlaybackRef.current?.sentence.id !== sentence.id
-          ) {
-            return;
-          }
-          if (speechWatchdogRef.current !== null) {
-            window.clearTimeout(speechWatchdogRef.current);
-          }
-          const duration = Number.isFinite(audioDuration)
-            ? audioDuration
-            : lastVisemeEnd;
-          const totalDuration = Math.max(lastVisemeEnd, duration, 0.5) + 3;
-          const delay = Math.max(
-            0,
-            totalDuration * 1000 - (performance.now() - handedAt),
-          );
-          speechWatchdogRef.current = window.setTimeout(() => {
-            speechWatchdogRef.current = null;
-            handleAudioEndRef.current();
-          }, delay);
-        };
-        probe.onloadedmetadata = () => scheduleWatchdog(probe.duration);
-        probe.onerror = () => scheduleWatchdog(lastVisemeEnd);
-        speechMetadataTimeoutRef.current = window.setTimeout(
-          () => scheduleWatchdog(lastVisemeEnd),
-          2000,
-        );
       }
-    } catch (error) {
-      if (!isAbortError(error)) setSubtitle(sentence.text);
     } finally {
-      if (epoch === audioEpochRef.current) isPumpingRef.current = false;
+      if (epoch === audioEpochRef.current) {
+        chatPlayback.current = null;
+        isPumpingRef.current = false;
+        setSpeech(null);
+        setIsAudioPlaying(false);
+        setHasQueuedSpeech(false);
+        if (!requestControllerRef.current) activeTurnIdRef.current = null;
+      }
     }
+  }, [getSpeechAudio, prefetchNextSentence, player, addSystemNotice]);
 
-    if (epoch !== audioEpochRef.current) return;
-    if (currentPlaybackRef.current) {
-      prefetchNextSentence();
-      return;
-    }
-    if (speechQueueRef.current.length > 0) {
-      setHasQueuedSpeech(true);
-      requestAnimationFrame(() => void pumpSpeechQueue());
-    } else {
-      setHasQueuedSpeech(false);
-      if (!requestControllerRef.current) activeTurnIdRef.current = null;
-    }
-  }, [clearSpeechMetadataProbe, getSpeechAudio, prefetchNextSentence]);
-
-  const enqueueSentence = useCallback(
-    (sentence: SpeechSentence) => {
-      sentenceTextRef.current.set(sentence.id, sentence.text);
-      speechQueueRef.current.push(sentence);
-      setHasQueuedSpeech(true);
-      if (currentPlaybackRef.current) prefetchNextSentence();
-      else void pumpSpeechQueue();
-    },
-    [prefetchNextSentence, pumpSpeechQueue],
-  );
-
-  const handleAudioEnd = useCallback(() => {
-    if (speechWatchdogRef.current !== null) {
-      window.clearTimeout(speechWatchdogRef.current);
-      speechWatchdogRef.current = null;
-    }
-    clearSpeechMetadataProbe();
-    const playback = currentPlaybackRef.current;
-    if (!playback) return;
-    URL.revokeObjectURL(playback.audio.audioUrl);
-    currentPlaybackRef.current = null;
-    setSpeech(null);
-    setIsAudioPlaying(false);
-    if (speechQueueRef.current.length > 0) {
-      setHasQueuedSpeech(true);
-      requestAnimationFrame(() => void pumpSpeechQueue());
-    } else {
-      setHasQueuedSpeech(false);
-      if (!requestControllerRef.current) activeTurnIdRef.current = null;
-    }
-  }, [clearSpeechMetadataProbe, pumpSpeechQueue]);
-
-  useEffect(() => {
-    handleAudioEndRef.current = handleAudioEnd;
-  }, [handleAudioEnd]);
+  const enqueueSentence = useCallback((sentence: SpeechSentence) => {
+    setListeningAfterCancel(false);
+    sentenceTextRef.current.set(sentence.id, sentence.text);
+    speechQueueRef.current.push(sentence);
+    setHasQueuedSpeech(true);
+    if (isPumpingRef.current) prefetchNextSentence();
+    else void pumpSpeechQueue();
+  }, [prefetchNextSentence, pumpSpeechQueue]);
 
   const interruptActiveTurn = useCallback(() => {
+    cancelAvatarAction();
     const turnId = activeTurnIdRef.current;
     const hasActiveWork =
       Boolean(turnId) ||
       Boolean(requestControllerRef.current) ||
-      Boolean(currentPlaybackRef.current) ||
       speechQueueRef.current.length > 0 ||
       isPumpingRef.current;
     if (!hasActiveWork) return;
@@ -586,14 +495,8 @@ export function App() {
     speechCacheRef.current.clear();
     speechFailuresRef.current.clear();
     speechQueueRef.current = [];
-    clearSpeechMetadataProbe();
-    if (speechWatchdogRef.current !== null) {
-      window.clearTimeout(speechWatchdogRef.current);
-      speechWatchdogRef.current = null;
-    }
-    const playback = currentPlaybackRef.current;
-    if (playback) URL.revokeObjectURL(playback.audio.audioUrl);
-    currentPlaybackRef.current = null;
+    chatPlayback.current?.abort();
+    chatPlayback.current = null;
     audioEpochRef.current += 1;
     isPumpingRef.current = false;
     activeTurnIdRef.current = null;
@@ -602,7 +505,14 @@ export function App() {
     setHasQueuedSpeech(false);
     setIsLoading(false);
     setBackendState("idle");
-  }, [clearSpeechMetadataProbe]);
+    setAvatarActionCue(null);
+    setAvatarEmotion(undefined);
+  }, [cancelAvatarAction]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", interruptActiveTurn);
+    return () => window.removeEventListener("pagehide", interruptActiveTurn);
+  }, [interruptActiveTurn]);
 
   useEffect(() => {
     const updateClock = () =>
@@ -613,7 +523,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const updateWidth = () => setIsNarrow(window.innerWidth < 1100);
+    const updateWidth = () => setViewportWidth(window.innerWidth);
     window.addEventListener("resize", updateWidth);
     return () => window.removeEventListener("resize", updateWidth);
   }, []);
@@ -782,16 +692,20 @@ export function App() {
   }, [leftExpanded]);
 
   useEffect(() => {
+    appModeRef.current = appMode;
+  }, [appMode]);
+
+  useEffect(() => {
     if (!leftExpanded) return;
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || reportModalOpen) return;
       event.preventDefault();
       setLeftExpanded(false);
       setLogsExpanded(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [leftExpanded]);
+  }, [leftExpanded, reportModalOpen]);
 
   useLayoutEffect(() => {
     const list = reportListRef.current;
@@ -830,7 +744,9 @@ export function App() {
   useEffect(() => {
     const panel = dialogueListRef.current;
     if (panel) panel.scrollTop = panel.scrollHeight;
-  }, [messages]);
+    const chatPanel = chatDialogueListRef.current;
+    if (chatPanel) chatPanel.scrollTop = chatPanel.scrollHeight;
+  }, [messages, appMode, chatHistoryOpen]);
 
   useEffect(() => {
     const element = subtitleTextRef.current;
@@ -873,16 +789,12 @@ export function App() {
       requestControllerRef.current?.abort();
       for (const request of speechFetchesRef.current.values()) request.controller.abort();
       for (const audio of speechCacheRef.current.values()) URL.revokeObjectURL(audio.audioUrl);
-      const playback = currentPlaybackRef.current;
-      if (playback) URL.revokeObjectURL(playback.audio.audioUrl);
-      clearSpeechMetadataProbe();
-      if (speechWatchdogRef.current !== null) {
-        window.clearTimeout(speechWatchdogRef.current);
-        speechWatchdogRef.current = null;
-      }
+      audioEpochRef.current++;
+      chatPlayback.current?.abort();
+      performanceRun.current?.abort();
       for (const { timer } of highlightTimersRef.current.values()) window.clearTimeout(timer);
     },
-    [clearSpeechMetadataProbe],
+    [],
   );
 
   const applyReportHighlight = useCallback((reportId: string, anchor: string) => {
@@ -929,7 +841,7 @@ export function App() {
   }, [applyReportHighlight, isReportExpanded, pendingReportHighlight, reports, stage]);
 
   const handleChatEvent = useCallback(
-    (event: ChatEvent) => {
+    (event: ChatEvent, speakerName: string) => {
       switch (event.type) {
         case "turn":
           activeTurnIdRef.current = event.turn_id;
@@ -940,6 +852,7 @@ export function App() {
               id: event.turn_id,
               turnId: event.turn_id,
               role: "assistant",
+              speakerName,
               content: "",
               createdAt: Date.now(),
             },
@@ -969,6 +882,7 @@ export function App() {
                   id: event.turn_id,
                   turnId: event.turn_id,
                   role: "assistant",
+                  speakerName,
                   content: event.text,
                   createdAt: Date.now(),
                 },
@@ -983,7 +897,7 @@ export function App() {
         case "report.open": {
           const follow = reportAtBottomRef.current;
           shouldFollowReportRef.current = follow;
-          if (!follow) setHasUnreadReports(true);
+          if (!follow || appModeRef.current === "chat") setHasUnreadReports(true);
           setReports((previous) => {
             if (previous.some((report) => report.report_id === event.report_id)) return previous;
             return [
@@ -1059,7 +973,6 @@ export function App() {
           setWorkingLabel("");
           break;
         case "error":
-          addSystemNotice(event.message);
           setBackendState("idle");
           setWorkingLabel("");
           break;
@@ -1067,31 +980,40 @@ export function App() {
           break;
       }
     },
-    [addSystemNotice, enqueueSentence],
+    [enqueueSentence],
   );
 
-  const handleSend = useCallback(async () => {
-    const message = query.trim();
-    const pendingAttachments = attachments;
+  const handleSend = useCallback(async (retryInput?: RetryInput) => {
+    if (switchingAvatar) return;
+    const interruptedPerformance = cancelAvatarAction();
+    const message = retryInput?.message ?? query.trim();
+    const pendingAttachments = retryInput?.attachments ?? attachments;
     if (!message && pendingAttachments.length === 0) return;
     if (
       activeTurnIdRef.current ||
       requestControllerRef.current ||
-      currentPlaybackRef.current ||
       speechQueueRef.current.length > 0 ||
       isPumpingRef.current
     ) {
       interruptActiveTurn();
     }
 
+    setListeningAfterCancel(interruptedPerformance);
     const interrupted = pendingInterruptedRef.current ?? undefined;
     pendingInterruptedRef.current = null;
     const text = message || "请帮我看看这份媒体。";
-    setQuery("");
-    setAttachments([]);
-    pendingAttachments.forEach((attachment) => {
-      if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
-    });
+    setRetry(null);
+    if (!retryInput) {
+      setQuery("");
+      setAttachments([]);
+      for (const attachment of pendingAttachments) {
+        if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+      }
+    }
+    const reportFailure = (message: string) => {
+      const noticeId = addSystemNotice(message);
+      setRetry({ noticeId, input: { message: text, attachments: pendingAttachments } });
+    };
     setMessages((previous) => [
       ...previous,
       {
@@ -1108,62 +1030,59 @@ export function App() {
     ]);
 
     const controller = new AbortController();
+    const offered = [...liveActionIds.current];
+    const motion = new SentenceActions(new Set(offered), cue => {
+      if (sentenceActions.current === motion && liveActionIds.current.includes(cue.id)) setAvatarActionCue(cue);
+    });
+    sentenceActions.current = motion;
     requestControllerRef.current = controller;
+    quietResearchTurn.current = offered.includes("checkSources");
     setIsLoading(true);
     setBackendState("thinking");
     setWorkingLabel("");
     try {
-      const response = await fetch(`${API_BASE}/api/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
+      const transport = getChatTransport(appMode);
+      let overloadShown = false;
+      await transport.send(
+        {
+          mode: appMode,
+          avatarActionIds: offered,
+          personaId: activeAvatar.personaId,
+          voiceId: activeAvatar.voiceId,
           message: text,
-          thread_id: sessionId,
+          threadId: sessionId,
           attachments: pendingAttachments.map((attachment) => attachment.media_id),
-          screen_state: {
+          screenState: {
             viewing_report_id: viewingReportIdRef.current,
             stage_media_ids: stage?.items.map((item) => item.media_id) ?? [],
             stage_current_media_id: stageCurrentMediaId,
           },
-          model_tier: deepMode ? "max" : "normal",
+          modelTier: deepMode ? "max" : "normal",
           interrupted,
-        }),
-      });
-      if (!response.ok) throw new Error(`Chat request failed: ${response.status}`);
-      if (!response.body) throw new Error("Chat response did not include a stream.");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      const dispatch = (chunk: string) => {
-        const data = chunk
-          .split("\n")
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5).trim())
-          .join("\n");
-        if (!data || controller.signal.aborted) return;
-        try {
-          handleChatEvent(JSON.parse(data) as ChatEvent);
-        } catch {
-          addSystemNotice("收到无法识别的后端事件。");
-        }
-      };
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let separator = buffer.indexOf("\n\n");
-        while (separator !== -1) {
-          dispatch(buffer.slice(0, separator));
-          buffer = buffer.slice(separator + 2);
-          separator = buffer.indexOf("\n\n");
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.trim()) dispatch(buffer);
+        },
+        {
+          onEvent: event => {
+            if (controller.signal.aborted) return;
+            if (event.type === "turn") motion.bind(event.turn_id);
+            if (event.type === "avatar_action") {
+              if (sentenceActions.current === motion) motion.receive(event);
+              return;
+            }
+            handleChatEvent(event, activeAvatar.nickname || activeAvatar.name);
+            if (event.type === "error") reportFailure(event.message);
+            if (event.type === "error" && event.reason === "service_overload" && !overloadShown) {
+              overloadShown = true;
+              if (selection.committed.current?.profile.id === "xiaoxun" && canRaiseSign.current) {
+                setAvatarActionCue({ id: "raiseWaitSign", eventId: makeId("overload"), priority: "high" });
+              }
+            }
+          },
+          onMalformedEvent: () => addSystemNotice("收到无法识别的后端事件。"),
+        },
+        controller.signal,
+      );
     } catch (error) {
-      if (!isAbortError(error)) addSystemNotice(error instanceof Error ? error.message : "对话请求失败。");
+      if (!controller.signal.aborted) reportFailure(error instanceof Error ? error.message : "对话请求失败。");
     } finally {
       if (requestControllerRef.current === controller) {
         requestControllerRef.current = null;
@@ -1171,14 +1090,13 @@ export function App() {
       }
       if (
         !requestControllerRef.current &&
-        !currentPlaybackRef.current &&
         speechQueueRef.current.length === 0 &&
         !isPumpingRef.current
       ) {
         activeTurnIdRef.current = null;
       }
     }
-  }, [addSystemNotice, attachments, deepMode, handleChatEvent, interruptActiveTurn, query, sessionId, stage, stageCurrentMediaId]);
+  }, [activeAvatar, switchingAvatar, selection.committed, cancelAvatarAction, addSystemNotice, appMode, attachments, deepMode, handleChatEvent, interruptActiveTurn, query, sessionId, stage, stageCurrentMediaId]);
 
   const handleImageSelect = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
@@ -1239,15 +1157,8 @@ export function App() {
 
   const handleComposerChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const next = event.target.value;
-    if (next && !query && (
-      activeTurnIdRef.current ||
-      requestControllerRef.current ||
-      currentPlaybackRef.current ||
-      speechQueueRef.current.length > 0 ||
-      isPumpingRef.current
-    )) {
-      interruptActiveTurn();
-    }
+    if (next && !query) interruptActiveTurn();
+    else cancelAvatarAction();
     setQuery(next);
   };
 
@@ -1260,6 +1171,7 @@ export function App() {
 
   const handleMicToggle = () => {
     if (!isListening) interruptActiveTurn();
+    else cancelAvatarAction();
     setIsListening((previous) => !previous);
   };
 
@@ -1318,8 +1230,238 @@ export function App() {
     setLeftExpanded(true);
   };
 
+  const handleModeChange = (nextMode: AppMode) => {
+    if (nextMode === appMode) return;
+    cancelAvatarAction();
+    setListeningAfterCancel(false);
+    selection.select(selection.request.profile, nextMode);
+    setAppMode(nextMode);
+    sessionStorage.setItem("mercy.appMode", nextMode);
+    setAvatarSwitcherOpen(false);
+    if (nextMode === "investigation") {
+      setReportModalOpen(false);
+    }
+  };
+
+  const handleSelectAvatar = (nextId: string) => {
+    const next = avatars.find(item => item.id === nextId);
+    if (!next || next.availability === "coming-soon") return;
+    if (next !== selection.request.profile) {
+      cancelAvatarAction();
+      if (!isPumpingRef.current) setCaption(null);
+    }
+    setListeningAfterCancel(false);
+    selection.select(next, appMode);
+  };
+
+  const canPerform = !isLoading && !hasQueuedSpeech;
+  const hasHumanoidActions = isAvatarLoaded && renderer === "vrm" && !switchingAvatar;
+  const humanoidMenu = vrmMenu(appMode,supportedActions);
+  const humanoidCue = hasHumanoidActions && humanoidMenu.find(id => id === avatarActionCue?.id);
+  const handCamera = !!humanoidCue && showsHands(humanoidCue);
+  const studyCamera = humanoidCue && researchActions.includes(humanoidCue) && (!isNarrow || avatarActionCue?.priority !== "low");
+  const lastQuietAction = useRef(-Infinity);
+  // One quiet gesture after an uninterrupted idle interval, or when research work starts.
+  // Rest, dance and celebration are deliberate choices in the companion menu.
+  const researching = quietResearchTurn.current && isLoading && backendState === "working";
+  const quietGesture = researching ? "checkSources" : supportedActions.includes("takeNotes") ? "takeNotes" : "quietIdle";
+  const canAutoGesture = hasHumanoidActions && supportedActions.includes(quietGesture) &&
+    !avatarActionCue && !query && !isListening && !performing && !hasQueuedSpeech && !isAudioPlaying &&
+    !avatarSwitcherOpen && (!isLoading || researching);
+  useEffect(() => {
+    if (!canAutoGesture || document.hidden || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const timer = window.setTimeout(() => {
+      if (document.hidden || performance.now() - lastQuietAction.current < 35000) return;
+      lastQuietAction.current = performance.now();
+      if (researching) quietResearchTurn.current = false;
+      setAvatarActionCue({id: quietGesture, eventId: makeId("study"), priority: "low"});
+    }, researching ? 750 : 75000);
+    return () => window.clearTimeout(timer);
+  }, [canAutoGesture, quietGesture, researching, appMode, bodyReset]);
+
+  const runPerformance = async (previewText?: string, localSpeech?: Speech) => {
+    if (requestControllerRef.current || isPumpingRef.current) return;
+    if (!localSpeech) cancelAvatarAction();
+    const run = new AbortController();
+    performanceRun.current = run;
+    setListeningAfterCancel(false);
+    setPerforming(previewText === undefined ? "replay" : "preview");
+    const beats = previewText === undefined ? XIAOXUN_REPLAY_BEATS
+      : [{ action: "", line: previewText, durationMs: 1600 }];
+    try {
+      for (const beat of beats) {
+        let speechAsset: Speech | undefined;
+        let shown = false;
+        const showBeat = (voiced: boolean) => {
+          if (shown || run.signal.aborted) return;
+          shown = true;
+          setCaption({ source: "performance", text: beat.line });
+          if (beat.action) setAvatarActionCue({
+            id: beat.action, eventId: makeId("beat"), sentenceId: makeId("line"),
+            timing: voiced ? "sentenceStart" : "now", priority: "high", loop: true,
+          });
+        };
+        try {
+          speechAsset = localSpeech ?? await synthesizeLine(beat.line, activeAvatar.voiceId, run.signal);
+          run.signal.throwIfAborted();
+          setSpeech(speechAsset);
+          await player.play(speechAsset, run.signal, () => {
+            showBeat(true);
+            setIsAudioPlaying(true);
+          });
+        } catch {
+          run.signal.throwIfAborted();
+          setSpeech(null);
+          setIsAudioPlaying(false);
+          setPerformanceNotice("语音不可用，按字幕计时播放。");
+          showBeat(false);
+          await holdFrame(beat.durationMs, run.signal);
+        } finally {
+          if (speechAsset && !localSpeech) URL.revokeObjectURL(speechAsset.audioUrl);
+        }
+      }
+    } catch (error) {
+      if (!run.signal.aborted) addSystemNotice(String(error));
+    } finally {
+      if (performanceRun.current === run) {
+        performanceRun.current = null;
+        setPerforming(null);
+        clearPerformanceCaption();
+        setSpeech(null);
+        setIsAudioPlaying(false);
+        if (!localSpeech) setAvatarActionCue(null);
+      }
+    }
+  };
+
+  const triggerXiaoxunBusy = () => {
+    cancelAvatarAction();
+    setListeningAfterCancel(false);
+    setAvatarActionCue({ id: "raiseWaitSign", eventId: makeId("busy"), priority: "high" });
+  };
+
+  const handleImportVrm = (file: File) => {
+    if (!file.name.toLowerCase().endsWith(".vrm")) {
+      addSystemNotice("请选择有效的 .vrm 模型文件。");
+      return;
+    }
+    const created = createLocalVrmAvatar(file);
+    if (created.modelUrl) localVrmUrlsRef.current.add(created.modelUrl);
+    cancelAvatarAction();
+    setAvatars(previous => [...previous, created]);
+    selection.select(created, appMode);
+  };
+
+  const handleRemoveLocalAvatar = (id: string) => {
+    const target = avatars.find((item) => item.id === id && item.source === "local");
+    if (!target) return;
+    if (target.modelUrl) {
+      URL.revokeObjectURL(target.modelUrl);
+      localVrmUrlsRef.current.delete(target.modelUrl);
+    }
+    setAvatars((previous) => previous.filter((item) => item.id !== id));
+    if (selection.request.profile.id === id || activeAvatar.id === id) {
+      handleSelectAvatar(DEFAULT_AVATAR_ID);
+    }
+  };
+
+  const handleOpenReportModal = () => {
+    if (leftExpanded) closeSettings();
+    setAvatarSwitcherOpen(false);
+    setHasUnreadReports(false);
+    setReportModalOpen(true);
+  };
+
+  const renderDialogueItems = (list: DialogueMessage[]) =>
+    list.map((message) => (
+      <div
+        className={`dialogue-message ${message.role} ${message.interrupted ? "interrupted" : ""}`}
+        key={message.id}
+      >
+        <div className="dialogue-meta">
+          <span>
+            {message.role === "user"
+              ? "你"
+              : message.role === "assistant"
+                ? message.speakerName ?? assistantName
+                : "系统"}
+          </span>
+          <time>{timeLabel(message.createdAt)}</time>
+          {message.interrupted ? (
+            <span className="interrupted-tag">已打断</span>
+          ) : null}
+        </div>
+        {(message.content || message.attachments?.length) ? (
+          <div className="dialogue-bubble">
+            {message.content && <p>{message.content}</p>}
+            {retry?.noticeId === message.id && (
+              <button type="button" className="xiaoxun-demo-btn" disabled={isLoading}
+                onClick={() => void handleSend(retry.input)}>重试</button>
+            )}
+            {message.attachments?.map((attachment) =>
+              attachment.kind === "image" ? (
+                <img
+                  className="dialogue-image"
+                  key={attachment.media_id}
+                  src={`${API_BASE}/api/media/${attachment.media_id}`}
+                  alt={attachment.filename}
+                />
+              ) : attachment.kind === "video" ? (
+                <div className="dialogue-video" key={attachment.media_id}>
+                  视频 · {attachment.filename}
+                </div>
+              ) : (
+                <div className="dialogue-document" key={attachment.media_id}>
+                  <FileText size={14} />
+                  <span>{attachment.filename}</span>
+                </div>
+              ),
+            )}
+          </div>
+        ) : null}
+        {message.role === "assistant" && !message.content && isLoading && (
+          <div className="dialogue-bubble thinking-bubble">正在思考…</div>
+        )}
+      </div>
+    ));
+
+  const isChatMode = appMode === "chat";
+  const compactFocus = isNarrow && !isChatMode;
+  const canPreviewVrmSpeech = renderer === "vrm" && activeAvatar.personaId === "xiaoxun" &&
+    selection.capabilities?.lipSync === true && isAvatarLoaded && !switchingAvatar;
+  const workshopDock = <div className="avatar-preview-dock" ref={setPreviewDock}>
+    {renderer === "vrm" && (canPreviewVrmSpeech || humanoidMenu.length > 0) && <div className="xiaoxun-pilot-controls vrm-action-controls">
+      {humanoidMenu.length > 0 && <select className="xiaoxun-demo-btn" aria-label={activeAvatar.name + "动作"} data-testid="vrm-action-picker" value=""
+        disabled={!hasHumanoidActions || !humanoidMenu.length}
+        onChange={event => {
+          quietResearchTurn.current = false;
+          sentenceActions.current = null;
+          lastQuietAction.current = performance.now();
+          if (event.target.value === "stop") { setAvatarActionCue(null); return; }
+          const id = event.target.value as HumanoidActionId;
+          if (humanoidMenu.includes(id)) setAvatarActionCue({id,eventId:makeId("vrm"),priority:"high"});
+        }}>
+        <option value="" disabled>{humanoidCue ? actionLabels[humanoidCue] : "角色动作"}</option>
+        {humanoidCue && <option value="stop">停止动作</option>}
+        {humanoidMenu.map(id => <option key={id} value={id}>{actionLabels[id]}</option>)}
+      </select>}
+      {canPreviewVrmSpeech && <button type="button" className="pilot-audition" data-testid="xiaoxun-3d-preview"
+        disabled={performing !== "preview" && !canPerform}
+        onClick={() => performing === "preview" ? cancelAvatarAction() : void runPerformance(listeningLine, listeningSpeech)}>
+        {performing === "preview" ? "停止试听" : "试听台词"}
+      </button>}
+    </div>}
+  </div>;
+
   return (
-    <div id="app" data-layout={layout} data-left-expanded={leftExpanded} data-state={status.state}>
+    <MotionConfig reducedMotion="user">
+    <div
+      id="app"
+      data-mode={appMode}
+      data-layout={layout}
+      data-left-expanded={leftExpanded}
+      data-state={status.state}
+    >
       <header id="topbar" data-tauri-drag-region>
         <div className="topbar-left" data-tauri-drag-region>
           <div className="brand" data-tauri-drag-region>
@@ -1344,8 +1486,57 @@ export function App() {
             <Settings size={16} />
           </button>
         </div>
+
+        <div className="topbar-center">
+          <div
+            className="mode-switcher"
+            role="radiogroup"
+            aria-label="界面视图切换"
+            data-testid="mode-switcher"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!isChatMode}
+              className={`mode-switch-btn ${!isChatMode ? "active" : ""}`}
+              title="专注：报告文档、媒体展示台与深度分析"
+              onClick={() => handleModeChange("investigation")}
+              data-testid="mode-btn-investigation"
+            >
+              {!isChatMode && (
+                <motion.span
+                  layoutId="mode-switch-indicator"
+                  className="mode-switch-indicator"
+                  transition={{ type: "spring", stiffness: 460, damping: 36 }}
+                />
+              )}
+              <LayoutGrid size={14} aria-hidden="true" />
+              <span>专注</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={isChatMode}
+              className={`mode-switch-btn ${isChatMode ? "active" : ""}`}
+              title="陪伴：全屏角色舞台与轻松闲聊"
+              onClick={() => handleModeChange("chat")}
+              data-testid="mode-btn-chat"
+            >
+              {isChatMode && (
+                <motion.span
+                  layoutId="mode-switch-indicator"
+                  className="mode-switch-indicator"
+                  transition={{ type: "spring", stiffness: 460, damping: 36 }}
+                />
+              )}
+              <Sparkles size={14} aria-hidden="true" />
+              <span>陪伴</span>
+            </button>
+          </div>
+        </div>
+
         <div className="topbar-right">
-          {maxTierAvailable && (
+          {!isChatMode && maxTierAvailable && (
             <button
               className={`deep-mode-toggle ${deepMode ? "active" : ""}`}
               type="button"
@@ -1385,6 +1576,23 @@ export function App() {
               </button>
             </div>
             <div className="settings-drawer-body">
+              <section className="rail-section settings-avatar">
+                <div className="rail-head">
+                  <span className="rail-title">虚拟角色</span>
+                  <span className="rail-badge">{activeAvatar.rendererLabel}</span>
+                </div>
+                {leftExpanded && (
+                  <AvatarSwitcher
+                    avatars={avatars}
+                    activeId={activeAvatar.id}
+                    onSelect={handleSelectAvatar}
+                    onImportVrm={handleImportVrm}
+                    onRemoveLocal={handleRemoveLocalAvatar}
+                    variant="inline"
+                  />
+                )}
+              </section>
+
               <section className="rail-section settings-display">
                 <div className="rail-head">
                   <span className="rail-title">画质</span>
@@ -1550,277 +1758,426 @@ export function App() {
               <span className="settings-session-id" title={sessionId}>
                 会话 ID <code>{sessionId}</code>
               </span>
-              <span>{reports.length} 份报告</span>
+              <button
+                type="button"
+                className="settings-reports-link"
+                onClick={handleOpenReportModal}
+              >
+                {reports.length} 份报告
+              </button>
             </footer>
           </div>
         </aside>
 
-        <section id="center-col">
-          <AnimatePresence initial={false}>
-            {stage && (
-              <Stage
-                stage={stage}
-                currentMediaId={stageCurrentMediaId}
-                onCurrentChange={setStageCurrentMediaId}
-                onClose={() => void handleCloseStage()}
-              />
-            )}
-          </AnimatePresence>
-          {layout === "focus_evidence" && latestReport && !isReportExpanded ? (
-            <div className="stage-report-summary">
-              <strong>{latestReport.title}</strong>
-              <span>{latestReportSummary}</span>
-              <button type="button" onClick={() => setIsReportExpanded(true)}>展开</button>
-            </div>
-          ) : (
-          <div id="log-panel" className="surface-card" aria-label="报告文档区">
-            <div id="log-full-view">
-              <div className="panel-header">
-                <div className="panel-title-wrap">
-                  <span className="panel-title">报告文档</span>
-                </div>
-                {reports.length > 0 && (
-                  <span className="report-count-pill">{reports.length} 份报告</span>
+        <AnimatePresence initial={false}>
+          {!isChatMode && (
+            <motion.section
+              id="center-col"
+              key="investigation-center"
+              initial={{ opacity: 0, x: -24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -24 }}
+              transition={{ duration: 0.28, ease: MODE_EASE }}
+            >
+              <AnimatePresence initial={false}>
+                {stage && (
+                  <Stage
+                    stage={stage}
+                    currentMediaId={stageCurrentMediaId}
+                    onCurrentChange={setStageCurrentMediaId}
+                    onClose={() => void handleCloseStage()}
+                  />
                 )}
-              </div>
-
-              <div id="report-list" ref={reportListRef} onScroll={handleReportScroll}>
-                <div className="report-inner">
-                  {reports.length === 0 ? (
-                    <div className="report-empty">
-                      <div className="empty-icon">
-                        <FileText size={22} strokeWidth={1.4} />
+              </AnimatePresence>
+              {layout === "focus_evidence" && latestReport && !isReportExpanded ? (
+                <div className="stage-report-summary">
+                  <strong>{latestReport.title}</strong>
+                  <span>{latestReportSummary}</span>
+                  <div className="stage-report-summary-actions">
+                    <button type="button" onClick={handleOpenReportModal}>
+                      历史报告（{reports.length}）
+                    </button>
+                    <button type="button" onClick={() => setIsReportExpanded(true)}>展开</button>
+                  </div>
+                </div>
+              ) : (
+                <div id="log-panel" className="surface-card" aria-label="报告文档区">
+                  <div id="log-full-view">
+                    <div className="panel-header">
+                      <div className="panel-title-wrap">
+                        <span className="panel-title">报告文档</span>
                       </div>
-                      <h2>报告会出现在这里</h2>
+                      <button
+                        type="button"
+                        className={`report-history-btn ${hasUnreadReports ? "has-unread" : ""}`}
+                        onClick={handleOpenReportModal}
+                        data-testid="investigation-open-reports-btn"
+                      >
+                        <FileText size={13} aria-hidden="true" />
+                        <span>历史报告</span>
+                        {reports.length > 0 && (
+                          <span className="stage-hud-badge">{reports.length}</span>
+                        )}
+                        {hasUnreadReports && (
+                          <span className="stage-hud-unread-dot" aria-label="有未读报告" />
+                        )}
+                      </button>
                     </div>
-                  ) : (
-                    reports.map((report) => (
-                      <article className="report-card" data-report-id={report.report_id} key={report.report_id}>
-                        <div className="report-meta">
-                          <div className="report-meta-left">
-                            <span className="report-id">#{report.report_id}</span>
-                            <span>{timeLabel(report.created_at)}</span>
-                          </div>
-                          {!report.complete && <span className="report-progress">正在整理</span>}
-                        </div>
-                        {report.query && <div className="report-source-q">来源问题：{report.query}</div>}
-                        {report.title && <h2 className="report-title">{report.title}</h2>}
-                        {report.markdown ? (
-                          <div className="report-markdown">
-                            <ReactMarkdown
-                              remarkPlugins={[remarkGfm]}
-                              components={
-                                report.link_policy === "sources_only"
-                                  ? sourcesOnlyMarkdownComponents
-                                  : markdownComponents
-                              }
-                              urlTransform={markdownUrlTransform}
-                            >
-                              {report.markdown}
-                            </ReactMarkdown>
-                          </div>
-                        ) : (
-                          <div className="report-loading">正在整理内容…</div>
-                        )}
-                        {report.link_policy === "sources_only" && (
-                          <ReportSources sources={report.sources} />
-                        )}
-                      </article>
-                    ))
-                  )}
+
+                    <ReportFeed
+                      reports={reports}
+                      listId="report-list"
+                      listRef={reportListRef}
+                      onScroll={handleReportScroll}
+                      hasUnreadReports={hasUnreadReports}
+                      onScrollToLatest={scrollToLatestReport}
+                    />
+                  </div>
                 </div>
-                {hasUnreadReports && (
-                  <button className="unread-pill" type="button" onClick={scrollToLatestReport}>
-                    <ArrowDown size={15} />
-                    有新报告到达，点击查看
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
+              )}
+
+              <ChatComposer
+                assistantName={assistantName}
+                query={query}
+                attachments={attachments}
+                imageInputAvailable={imageInputAvailable}
+                isListening={isListening}
+                isLoading={isLoading}
+                switchingAvatar={switchingAvatar}
+                placeholder={`和 ${assistantName} 说点什么…`}
+                fileInputRef={fileInputRef}
+                onFileSelect={handleImageSelect}
+                onRemoveAttachment={handleRemoveAttachment}
+                onChange={handleComposerChange}
+                onKeyDown={handleComposerKeyDown}
+                onMicToggle={handleMicToggle}
+                onSend={() => void handleSend()}
+                variant="investigation"
+              />
+            </motion.section>
           )}
+        </AnimatePresence>
 
-          {attachments.length > 0 && (
-            <div className="attachment-list" aria-label="待发送附件">
-              {attachments.map((attachment) => (
-                <div className="image-preview-chip" key={attachment.media_id}>
-                  {attachment.kind === "image" && attachment.previewUrl ? (
-                    <img src={attachment.previewUrl} alt="" />
-                  ) : attachment.kind === "document" ? (
-                    <span className="document-chip-icon">
-                      <FileText size={14} />
-                      文档
-                    </span>
-                  ) : (
-                    <span className="video-chip-icon">视频</span>
-                  )}
-                  <span>{attachment.filename}</span>
-                  <button type="button" aria-label={`移除${attachment.filename}`} onClick={() => handleRemoveAttachment(attachment.media_id)}>
-                    <X size={14} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {imageInputAvailable === false &&
-            attachments.some((attachment) => attachment.kind === "image") && (
-              <div className="composer-capability-hint">
-                当前对话模型看不到图片内容
-              </div>
-            )}
-          <div id="input-bar">
-            <input
-              type="file"
-              accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.webm,.pdf,image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,application/pdf"
-              multiple
-              ref={fileInputRef}
-              onChange={handleImageSelect}
-              hidden
-            />
-            <button
-              className="composer-icon-btn"
-              type="button"
-              aria-label="上传图片、视频或文档"
-              title="上传图片、视频或文档"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <ImageIcon size={19} />
-            </button>
-            <textarea
-              id="chat-input"
-              value={query}
-              rows={1}
-              placeholder={isListening ? "正在倾听…" : `和 ${ASSISTANT_NAME} 说点什么…`}
-              onChange={handleComposerChange}
-              onKeyDown={handleComposerKeyDown}
-              onInput={(event) => {
-                const element = event.currentTarget;
-                element.style.height = "auto";
-                element.style.height = `${Math.min(element.scrollHeight, 120)}px`;
-              }}
-            />
-            <button
-              className={`composer-icon-btn mic-btn ${isListening ? "active" : ""}`}
-              type="button"
-              aria-label={isListening ? "停止语音输入" : "语音输入"}
-              title={isListening ? "停止语音输入" : "语音输入"}
-              onClick={handleMicToggle}
-            >
-              <Mic size={19} />
-            </button>
-            <button
-              id="send-btn"
-              type="button"
-              disabled={!query.trim() && attachments.length === 0}
-              onClick={() => void handleSend()}
-            >
-              <span>{isLoading ? "发送" : "发送"}</span>
-              <Send size={15} />
-            </button>
-          </div>
-        </section>
-
-        <aside id="right-col" aria-label={`${ASSISTANT_NAME} 角色与口语对话`}>
-          <div id="avatar-card" data-state={status.state} data-avatar-loaded={isAvatarLoaded}>
+        <aside id="right-col" aria-label={`${assistantName} 角色与口语对话`}>
+          {!compactFocus && workshopDock}
+          <div
+            id="avatar-card"
+            data-state={status.state}
+            data-humanoid-action={humanoidCue || undefined}
+            data-manual-study={handCamera || studyCamera || undefined}
+            data-avatar-loaded={isAvatarLoaded}
+            data-avatar-id={activeAvatar.id}
+            data-avatar-renderer={activeAvatar.variants?.[selection.committed.current?.mode ?? appMode]?.renderer ?? activeAvatar.renderer}
+          >
+            {compactFocus && workshopDock}
             <div className="avatar-scene">
-              <VRMAvatar
-                onLoaded={() => setIsAvatarLoaded(true)}
+              <AvatarHost
+                profile={selection.request.profile}
+                mode={appMode}
+                variantMode={selection.request.mode}
+                loadGeneration={selection.request.generation}
+                onReady={selection.onReady}
+                onError={selection.onError}
+                getSpeechTime={player.time}
+                bodyPerformance={{ reset: bodyReset, line: subtitle }}
+                previewControls={{
+                  dock: previewDock, available: isAvatarLoaded && canPerform, playing: performing === "preview",
+                  importedFolder: importedFaceFolder, onFolderLoaded: setImportedFaceFolder,
+                }}
+                onPreviewSpeech={runPerformance}
+                onStopPreview={cancelAvatarAction}
                 speech={speech}
-                onAudioEnd={handleAudioEnd}
+                state={listeningAfterCancel ? "listening" : status.state as AvatarState}
                 quality={avatarQuality}
+                framing={isChatMode ? "full-body" : studyCamera ? "study" : handCamera ? "upper" : selection.request.profile.renderer === "vrm" && selection.request.profile.personaId === "xiaoxun"
+                  ? (compactFocus ? "face" : "bust") : "auto"}
+                emotion={avatarEmotion}
+                actionCue={avatarActionCue}
+                onActionEnd={id => setAvatarActionCue(previous => previous?.eventId === id ? null : previous)}
               />
             </div>
             <div className="avatar-vignette" />
             <div className="avatar-top-bar">
-              <div className="avatar-name-pill">
-                <span>{ASSISTANT_NAME}</span>
-              </div>
-              {status.state !== "idle" && (
-                <div className="status-pill">
-                  {status.state === "speaking" ? (
-                    <span className="voice-bars active" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                    </span>
-                  ) : (
-                    <span className="status-dot" />
-                  )}
-                  <span>{status.label}</span>
+              <div className="avatar-top-left">
+                <div className="avatar-pill-anchor">
+                  <button
+                    type="button"
+                    className={`avatar-name-pill is-interactive ${avatarSwitcherOpen ? "open" : ""}`}
+                    aria-haspopup="menu"
+                    aria-expanded={avatarSwitcherOpen}
+                    title="切换虚拟角色或导入本地 VRM"
+                    onClick={() => setAvatarSwitcherOpen((value) => !value)}
+                    data-testid="avatar-switcher-trigger"
+                  >
+                    <span
+                      className="avatar-accent-dot"
+                      style={{ background: activeAvatar.accentColor }}
+                      aria-hidden="true"
+                    />
+                    <span>{activeAvatar.name}</span>
+                    {activeAvatar.source === "local" && <span className="avatar-pill-kind">{activeAvatar.rendererLabel}</span>}
+                    <ChevronDown
+                      size={12}
+                      className={`avatar-pill-chevron ${avatarSwitcherOpen ? "open" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <AnimatePresence initial={false}>
+                    {avatarSwitcherOpen && (
+                      <motion.div
+                        className="avatar-switcher-pop-wrap"
+                        key="avatar-switcher-pop"
+                        initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                        transition={{ duration: 0.16, ease: MODE_EASE }}
+                      >
+                        <AvatarSwitcher
+                          avatars={avatars}
+                          activeId={activeAvatar.id}
+                          onSelect={handleSelectAvatar}
+                          onImportVrm={handleImportVrm}
+                          onRemoveLocal={handleRemoveLocalAvatar}
+                          onClose={() => setAvatarSwitcherOpen(false)}
+                          variant="popover"
+                        />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
-              )}
+                {status.state !== "idle" && (
+                  <div className="status-pill">
+                    {status.state === "speaking" ? (
+                      <span className="voice-bars active" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    ) : (
+                      <span className="status-dot" />
+                    )}
+                    <span>{status.label}</span>
+                  </div>
+                )}
+              </div>
+
+              <AnimatePresence initial={false}>
+                {isChatMode && (
+                  <motion.div
+                    className="chat-stage-actions"
+                    key="chat-stage-actions"
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.22, ease: MODE_EASE }}
+                  >
+                    <button
+                      type="button"
+                      className={`stage-hud-btn ${chatHistoryOpen ? "active" : ""}`}
+                      aria-pressed={chatHistoryOpen}
+                      aria-expanded={chatHistoryOpen}
+                      onClick={() => setChatHistoryOpen(!chatHistoryOpen)}
+                      data-testid="chat-toggle-history-btn"
+                    >
+                      <MessageSquare size={14} aria-hidden="true" />
+                      <span>对话</span>
+                      {messages.length > 0 && (
+                        <span className="stage-hud-badge">{messages.length}</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className={`stage-hud-btn ${hasUnreadReports ? "has-unread" : ""}`}
+                      onClick={handleOpenReportModal}
+                      data-testid="chat-open-reports-btn"
+                    >
+                      <FileText size={14} aria-hidden="true" />
+                      <span>历史报告</span>
+                      {reports.length > 0 && (
+                        <span className="stage-hud-badge">{reports.length}</span>
+                      )}
+                      {hasUnreadReports && (
+                        <span className="stage-hud-unread-dot" aria-label="有未读报告" />
+                      )}
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
-            {!isAvatarLoaded && <span className="avatar-loading">角色加载中</span>}
-            <div id="subtitle-bar" aria-live="polite">
+            {!isAvatarLoaded && !selection.error && <span className="avatar-loading">角色加载中</span>}
+
+            {(selection.error || performanceNotice || missingFrames.length > 0) && (
+              <span className="avatar-resource-notice" role="status">{selection.error || performanceNotice || `部分表演资源缺失（${missingFrames.join("、")}），对应姿态使用静态回退。`}</span>
+            )}
+            {activeAvatar.id === "xiaoxun" && (
+              <div
+                className="xiaoxun-demo-bar"
+                role="group"
+                aria-label="小寻动作演示"
+                data-testid="xiaoxun-demo-bar"
+              >
+                {isChatMode && (
+                  <select className="xiaoxun-demo-btn body-action-picker" aria-label="演示身体动作" value=""
+                    disabled={!isAvatarLoaded || !BODY_ACTIONS.some(id => supportedActions.includes(id))}
+                    onChange={event => {
+                      const id = event.target.value;
+                      if (!isBodyAction(id)) return;
+                      cancelAvatarAction();
+                      setListeningAfterCancel(false);
+                      setAvatarActionCue({ id, eventId: makeId("gesture"), priority: "high" });
+                    }}>
+                    <option value="" disabled>演示动作</option>
+                    {BODY_ACTIONS.filter(id => supportedActions.includes(id)).map(id =>
+                      <option key={id} value={id}>{BODY_LABELS[id]}</option>)}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  className={`xiaoxun-demo-btn ${performing === "replay" ? "active" : ""}`}
+                  disabled={!canPerform || !isAvatarLoaded || !supportedActions.includes(XIAOXUN_REPLAY_ACTION)}
+                  onClick={() => void runPerformance()}
+                  data-testid="xiaoxun-demo-replay"
+                >
+                  你的这一笔
+                </button>
+                <button
+                  type="button"
+                  className={`xiaoxun-demo-btn ${avatarActionCue?.id === "raiseWaitSign" ? "active" : ""}`}
+                  disabled={!isAvatarLoaded || !supportedActions.includes("raiseWaitSign")}
+                  onClick={triggerXiaoxunBusy}
+                  data-testid="xiaoxun-demo-busy"
+                >
+                  稍等牌
+                </button>
+                {(avatarActionCue || performing === "replay") && (
+                  <button
+                    type="button"
+                    className="xiaoxun-demo-btn is-cancel"
+                    onClick={cancelAvatarAction}
+                    data-testid="xiaoxun-demo-cancel"
+                  >
+                    打断
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div
+              id="subtitle-bar"
+              data-has-text={Boolean(subtitle)}
+              data-chat-visible={Boolean(subtitle && (caption?.source === "performance" || status.state === "speaking" || !chatHistoryOpen))}
+              aria-live="polite"
+            >
               <div id="subtitle-text" ref={subtitleTextRef}>
                 {subtitle}
               </div>
             </div>
-          </div>
 
-          <div id="dialogue-panel" className="surface-card">
-            <div className="panel-header">
-              <div className="panel-title-wrap">
-                <span className="panel-title">对话</span>
-              </div>
-            </div>
-            <div id="dialogue-list" ref={dialogueListRef}>
-              {messages.length === 0 ? (
-                <div className="dialogue-empty">对话内容会显示在这里。</div>
-              ) : (
-                messages.map((message) => (
-                  <div
-                    className={`dialogue-message ${message.role} ${message.interrupted ? "interrupted" : ""}`}
-                    key={message.id}
-                  >
-                    <div className="dialogue-meta">
-                      <span>
-                        {message.role === "user"
-                          ? "你"
-                          : message.role === "assistant"
-                            ? ASSISTANT_NAME
-                            : "系统"}
-                      </span>
-                      <time>{timeLabel(message.createdAt)}</time>
-                      {message.interrupted ? (
-                        <span className="interrupted-tag">已打断</span>
-                      ) : null}
-                    </div>
-                    {(message.content || message.attachments?.length) ? (
-                      <div className="dialogue-bubble">
-                        {message.content && <p>{message.content}</p>}
-                        {message.attachments?.map((attachment) =>
-                          attachment.kind === "image" ? (
-                            <img
-                              className="dialogue-image"
-                              key={attachment.media_id}
-                              src={`${API_BASE}/api/media/${attachment.media_id}`}
-                              alt={attachment.filename}
-                            />
-                          ) : attachment.kind === "video" ? (
-                            <div className="dialogue-video" key={attachment.media_id}>
-                              视频 · {attachment.filename}
-                            </div>
-                          ) : (
-                            <div className="dialogue-document" key={attachment.media_id}>
-                              <FileText size={14} />
-                              <span>{attachment.filename}</span>
-                            </div>
-                          ),
-                        )}
-                      </div>
-                    ) : null}
-                    {message.role === "assistant" && !message.content && isLoading && (
-                      <div className="dialogue-bubble thinking-bubble">正在思考…</div>
+            <AnimatePresence initial={false}>
+              {isChatMode && chatHistoryOpen && (
+                <motion.aside
+                  className="chat-stage-history"
+                  key="chat-stage-history"
+                  aria-label="聊天记录"
+                  initial={{ opacity: 0, x: -16, y: 8 }}
+                  animate={{ opacity: 1, x: 0, y: 0 }}
+                  exit={{ opacity: 0, x: -16, y: 8 }}
+                  transition={{ duration: 0.24, ease: MODE_EASE }}
+                  data-testid="chat-stage-history"
+                >
+                  <div className="chat-stage-history-head">
+                    <span>聊天记录</span>
+                    <button
+                      type="button"
+                      className="chat-stage-history-close"
+                      aria-label="收起聊天记录"
+                      onClick={() => setChatHistoryOpen(false)}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="chat-stage-history-list" ref={chatDialogueListRef}>
+                    {messages.length ? renderDialogueItems(messages) : (
+                      <p className="chat-history-empty">还没有对话。在下方发条消息，开始和{assistantName}聊天。</p>
                     )}
                   </div>
-                ))
+                </motion.aside>
               )}
-            </div>
+            </AnimatePresence>
+
+            <AnimatePresence initial={false}>
+              {isChatMode && (
+                <motion.div
+                  className="chat-stage-composer"
+                  key="chat-stage-composer"
+                  initial={{ opacity: 0, y: 20 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 20 }}
+                  transition={{ duration: 0.28, ease: MODE_EASE }}
+                  data-testid="chat-stage-composer"
+                >
+                  <ChatComposer
+                    assistantName={assistantName}
+                    query={query}
+                    attachments={attachments}
+                    imageInputAvailable={imageInputAvailable}
+                    isListening={isListening}
+                    isLoading={isLoading}
+                    switchingAvatar={switchingAvatar}
+                    placeholder={`和 ${assistantName} 随便聊聊…`}
+                    fileInputRef={fileInputRef}
+                    onFileSelect={handleImageSelect}
+                    onRemoveAttachment={handleRemoveAttachment}
+                    onChange={handleComposerChange}
+                    onKeyDown={handleComposerKeyDown}
+                    onMicToggle={handleMicToggle}
+                    onSend={() => void handleSend()}
+                    variant="chat"
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
+
+          <AnimatePresence initial={false}>
+            {!isChatMode && (
+              <motion.div
+                id="dialogue-panel"
+                key="investigation-dialogue"
+                className="surface-card"
+                initial={{ opacity: 0, y: 14, flexBasis: 0, minHeight: 0 }}
+                animate={{ opacity: 1, y: 0, flexBasis: "42%", minHeight: 190 }}
+                exit={{ opacity: 0, y: 14, flexBasis: 0, minHeight: 0 }}
+                transition={{ duration: 0.28, ease: MODE_EASE }}
+              >
+                <div className="panel-header">
+                  <div className="panel-title-wrap">
+                    <span className="panel-title">对话</span>
+                  </div>
+                </div>
+                <div id="dialogue-list" ref={dialogueListRef}>
+                  {messages.length === 0 ? (
+                    <div className="dialogue-empty">对话内容会显示在这里。</div>
+                  ) : (
+                    renderDialogueItems(messages)
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </aside>
       </main>
+
+      <ReportModal
+        open={reportModalOpen}
+        onClose={() => setReportModalOpen(false)}
+        reports={reports}
+        stage={stage}
+        stageCurrentMediaId={stageCurrentMediaId}
+        onStageCurrentChange={setStageCurrentMediaId}
+        onCloseStage={() => void handleCloseStage()}
+      />
     </div>
+    </MotionConfig>
   );
 }

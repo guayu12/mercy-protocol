@@ -14,6 +14,7 @@ from langchain_core.tools import tool
 from langchain_core.callbacks import adispatch_custom_event
 
 from core import gemini_files, log_bus, media_store, session_store, usage_stats
+from core.avatar_actions import ActionTags, strip_tags
 from core.file_cleanup import discard_file
 from core.agent.media_utils import ImageTooLarge, cache_limit_bytes, image_data_url_from_path
 from core.agent.prompts import (
@@ -644,6 +645,7 @@ async def _stream_report(
     link_policy: str = "open",
     sources: list[dict] | None = None,
 ) -> None:
+    title = strip_tags(title)
     report = await session_store.create_report(
         thread_id,
         title,
@@ -664,14 +666,17 @@ async def _stream_report(
         open_event["sources"] = sources or []
     await adispatch_custom_event("report", open_event, config=event_config)
     async def stream(active_model):
+        tags = ActionTags()
         started_at = time.time()
         combined = None
         try:
             async for chunk in active_model.astream(messages, child):
                 combined = chunk if combined is None else combined + chunk
-                await _buffer_report_text(
-                    state, _text_of(chunk.content), thread_id, event_config
-                )
+                for control, text in tags.feed(_text_of(chunk.content)):
+                    if not control:
+                        await _buffer_report_text(state, text, thread_id, event_config)
+            if tail := tags.finish():
+                await _buffer_report_text(state, tail, thread_id, event_config)
             return combined
         finally:
             _record_expert_call(role, active_model, started_at, combined)

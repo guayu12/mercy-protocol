@@ -41,6 +41,8 @@ from core.models import (
     model_cache_key,
     validate_config,
 )
+from core.avatar_actions import allowed_actions, action_prompt, strip_tags
+from core.personas import TurnPersona, resolve_turn_persona
 from core.provider_errors import classify as classify_provider_error
 from core.runtime import (
     RuntimeSnapshot,
@@ -209,6 +211,7 @@ async def show_report(title: str, markdown: str, config: RunnableConfig) -> str:
     configurable = config.get("configurable", {})
     thread_id = configurable.get("thread_id", "default_user")
     query = configurable.get("turn_query", "")
+    title, markdown = strip_tags(title), strip_tags(markdown)
     markdown, removed_media_ids = await rewrite_report_media(markdown, thread_id)
     report = await session_store.create_report(thread_id, title, query, markdown)
     report_id = report["report_id"]
@@ -628,10 +631,14 @@ async def agent_node(state: AgentState, config: RunnableConfig):
         )
     screen_block = "\n".join(screen_lines)
     media_block = await _media_screen_context(thread_id, screen_state)
-    assistant_name = os.environ.get("ASSISTANT_NAME", "Aura")
+    turn_persona = configurable.get("turn_persona") or resolve_turn_persona()
+    assistant_name = turn_persona.assistant_name
     local_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     bound_tool_names = set(runtime.tool_names())
     prompt_additions = []
+    gesture_rule = action_prompt(configurable.get("avatar_actions", {}), configurable.get("mode"), turn_persona.persona_id)
+    if gesture_rule:
+        prompt_additions.append(gesture_rule)
     if not runtime.available("memory"):
         prompt_additions.append("长期记忆已关闭：不要说你会记住什么。")
     if "write_report" in bound_tool_names:
@@ -699,6 +706,8 @@ async def agent_node(state: AgentState, config: RunnableConfig):
         else "本轮上传的图片当前对话模型看不到内容。"
     )
     media_rules += primary_image_rule
+    if turn_persona.prompt:
+        prompt_additions.append(turn_persona.prompt)
     additions_block = "\n".join(prompt_additions)
 
     sys_prompt = SystemMessage(content=f"""
@@ -764,6 +773,17 @@ async def agent_node(state: AgentState, config: RunnableConfig):
         if combined is None:
             raise RuntimeError("Conversation model returned an empty stream")
         response = message_chunk_to_message(combined)
+        content = response.content
+        if isinstance(content, str):
+            content = strip_tags(content)
+        elif isinstance(content, list):
+            content = [strip_tags(part) if isinstance(part, str) else
+                       {**part, "text": strip_tags(part["text"])} if isinstance(part, dict) and isinstance(part.get("text"), str)
+                       else part for part in content]
+        # Tool calls and checkpoints must see clean authored text as well as the speech router.
+        calls = [{**call, "args": {key: strip_tags(v) if isinstance(v,str) else v
+                                  for key,v in call["args"].items()}} for call in response.tool_calls]
+        response = response.model_copy(update={"content": content, "tool_calls": calls})
         metadata = dict(response.response_metadata or {})
         metadata["mercy_source"] = {
             "provider": spec.provider,
@@ -915,8 +935,14 @@ async def process_query(
     interrupted: Optional[dict] = None,
     attachments: Optional[list[str]] = None,
     model_tier: Literal["normal", "max"] = "normal",
+    *,
+    turn_persona: TurnPersona | None = None,
+    mode: Literal["investigation", "chat"] | None = None,
+    avatar_action_ids: tuple[str, ...] = (),
 ) -> AsyncIterator[dict]:
     """Run one turn and stream status, spoken sentences, reports, tools and completion."""
+    turn_persona = turn_persona or resolve_turn_persona()
+    gestures = allowed_actions(avatar_action_ids, turn_persona.persona_id, mode)
     # Serialize turns per thread so concurrent requests don't overwrite each other's checkpoints
     async with _thread_locks[thread_id]:
         runtime = await load_snapshot()
@@ -945,6 +971,9 @@ async def process_query(
                 "screen_state": screen_state or {},
                 "model_tier": model_tier,
                 "runtime": runtime,
+                "turn_persona": turn_persona,
+                "avatar_actions": gestures,
+                "mode": mode,
             }
         }
         await _close_pending_tool_calls(graph, config)
@@ -1036,7 +1065,7 @@ async def process_query(
             interrupted=False,
             attachments=utterance_attachments,
         )
-        router = SpeechRouter(turn_id)
+        router = SpeechRouter(turn_id, action_ids=gestures)
         speaking_started = False
         report_id = None
         emitted_sentences = []
@@ -1048,9 +1077,21 @@ async def process_query(
 
         def remember(sentence: dict):
             speech_queue.remember_sentence(
-                turn_id, sentence["id"], sentence["text"], segment_index
+                turn_id,
+                sentence["id"],
+                sentence["text"],
+                segment_index,
+                persona=turn_persona,
             )
             emitted_sentences.append(sentence["text"])
+
+        def sentence_events(sentence):
+            remember(sentence)
+            if action := sentence.get("action_id"):
+                yield {"type": "avatar_action", "turn_id": turn_id,
+                       "sentence_id": sentence["id"], "action_id": action}
+            yield {"type": "speech.sentence", "turn_id": turn_id,
+                   "id": sentence["id"], "text": sentence["text"]}
 
         async def save_assistant_utterance(interrupted: bool):
             nonlocal assistant_utterance_saved
@@ -1129,23 +1170,15 @@ async def process_query(
                             status = speech_status()
                             if status:
                                 yield status
-                            remember(sentence)
-                            yield {
-                                "type": "speech.sentence",
-                                "turn_id": turn_id,
-                                **sentence,
-                            }
+                            for item in sentence_events(sentence):
+                                yield item
                 elif kind == "on_tool_start":
                     for sentence in router.flush_pending():
                         status = speech_status()
                         if status:
                             yield status
-                        remember(sentence)
-                        yield {
-                            "type": "speech.sentence",
-                            "turn_id": turn_id,
-                            **sentence,
-                        }
+                        for item in sentence_events(sentence):
+                            yield item
                     segment_index += 1
                     speech_queue.advance_turn_segment(turn_id)
                     speaking_started = False
@@ -1183,8 +1216,8 @@ async def process_query(
                 status = speech_status()
                 if status:
                     yield status
-                remember(sentence)
-                yield {"type": "speech.sentence", "turn_id": turn_id, **sentence}
+                for item in sentence_events(sentence):
+                    yield item
 
             if summary["overflow_markdown"]:
                 report = await session_store.create_report(

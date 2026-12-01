@@ -1,0 +1,37 @@
+{
+  "talkGesture": {
+    "label": "交谈手势",
+    "semantic": "解释要点、欢迎或回应对方",
+    "modes": [
+      "investigation",
+      "chat"
+    ],
+    "file": "ual_talking.vrma",
+    "sourceClip": "Quaternius UAL Standard / Idle_Talking_Loop",
+    "focusCamera": "hands",
+    "bodyScope": "upper"
+  },
+  "quietIdle": {
+    "label": "安静待机",
+    "semantic": "安静倾听、留出思考的停顿",
+    "modes": [
+      "investigation",
+      "chat"
+    ],
+    "file": "ual_idle.vrma",
+    "sourceClip": "Quaternius UAL Standard / Idle_Loop",
+    "focusCamera": "unchanged",
+    "bodyScope": "upper"
+  },
+  "dance": {
+    "label": "简单舞蹈",
+    "semantic": "仅在对方邀请跳舞时轻轻左右换步",
+    "modes": [
+      "chat"
+    ],
+    "file": "dance.vrma",
+    "sourceClip": "Mercy Workshop vrm-activity-v1 / dance",
+    "focusCamera": "unchanged",
+    "bodyScope": "full"
+  }
+}

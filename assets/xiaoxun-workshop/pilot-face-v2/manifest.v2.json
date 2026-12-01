@@ -1,0 +1,240 @@
+{
+  "version": 2,
+  "characterId": "xiaoxun",
+  "tier": "pilot",
+  "revision": "pilot-face-03",
+  "canvas": [
+    2048,
+    3072
+  ],
+  "anchors": {
+    "root": [
+      1032,
+      1819
+    ],
+    "chest": [
+      1104,
+      1225
+    ],
+    "head": [
+      1020,
+      922
+    ],
+    "eye_r": [
+      894,
+      670
+    ],
+    "eye_l": [
+      1101,
+      613
+    ],
+    "mouth": [
+      1047,
+      781
+    ],
+    "shoulder_r": [
+      741,
+      1054
+    ],
+    "shoulder_l": [
+      1233,
+      1054
+    ],
+    "elbow_r": [
+      519,
+      1477
+    ],
+    "elbow_l": [
+      1542,
+      1846
+    ],
+    "hand_r": [
+      492,
+      1720
+    ],
+    "hand_l": [
+      1644,
+      1729
+    ],
+    "hip_l": [
+      1362,
+      2032
+    ],
+    "desk": [
+      1056,
+      1939
+    ]
+  },
+  "layers": {
+    "torso": {
+      "rect": [
+        291,
+        835,
+        1716,
+        1317
+      ],
+      "anchor": "chest",
+      "z": 0
+    },
+    "face": {
+      "rect": [
+        486,
+        193,
+        885,
+        807
+      ],
+      "anchor": "head",
+      "z": 1
+    },
+    "lash_r": {
+      "rect": [
+        804,
+        619,
+        150,
+        105
+      ],
+      "anchor": "eye_r",
+      "z": 2
+    },
+    "lash_l": {
+      "rect": [
+        1044,
+        550,
+        138,
+        114
+      ],
+      "anchor": "eye_l",
+      "z": 3
+    },
+    "brow_r": {
+      "rect": [
+        843,
+        574,
+        78,
+        36
+      ],
+      "anchor": "eye_r",
+      "z": 4
+    },
+    "brow_l": {
+      "rect": [
+        1020,
+        511,
+        114,
+        48
+      ],
+      "anchor": "eye_l",
+      "z": 5
+    },
+    "mouth_closed": {
+      "rect": [
+        987,
+        751,
+        126,
+        63
+      ],
+      "anchor": "mouth",
+      "z": 6
+    },
+    "mouth_aa": {
+      "rect": [
+        996,
+        748,
+        102,
+        75
+      ],
+      "anchor": "mouth",
+      "z": 7
+    },
+    "mouth_ih": {
+      "rect": [
+        1002,
+        769,
+        93,
+        33
+      ],
+      "anchor": "mouth",
+      "z": 8
+    },
+    "mouth_ou": {
+      "rect": [
+        1023,
+        760,
+        48,
+        51
+      ],
+      "anchor": "mouth",
+      "z": 9
+    },
+    "mouth_ee": {
+      "rect": [
+        996,
+        763,
+        105,
+        42
+      ],
+      "anchor": "mouth",
+      "z": 10
+    },
+    "mouth_oh": {
+      "rect": [
+        1017,
+        751,
+        66,
+        69
+      ],
+      "anchor": "mouth",
+      "z": 11
+    },
+    "lid_half_r": {
+      "rect": [
+        804,
+        631,
+        150,
+        63
+      ],
+      "anchor": "eye_r",
+      "z": 12
+    },
+    "lid_closed_r": {
+      "rect": [
+        807,
+        634,
+        144,
+        75
+      ],
+      "anchor": "eye_r",
+      "z": 13
+    },
+    "lid_half_l": {
+      "rect": [
+        1044,
+        544,
+        143,
+        87
+      ],
+      "anchor": "eye_l",
+      "z": 14
+    },
+    "lid_closed_l": {
+      "rect": [
+        1047,
+        544,
+        140,
+        108
+      ],
+      "anchor": "eye_l",
+      "z": 15
+    },
+    "ear_blush_r": {
+      "rect": [
+        753,
+        706,
+        48,
+        51
+      ],
+      "anchor": "head",
+      "z": 16
+    }
+  }
+}

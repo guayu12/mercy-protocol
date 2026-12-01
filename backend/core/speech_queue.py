@@ -1,20 +1,35 @@
 """Bounded in-memory lookup for synthesized speech sentences."""
 
 from collections import OrderedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from core.personas import TurnPersona
+
+
+@dataclass(frozen=True)
+class CachedSentence:
+    text: str
+    segment_index: int
+    persona: "TurnPersona | None"
 
 
 MAX_SENTENCES = 1000
-_sentences: OrderedDict[str, str] = OrderedDict()
-_sentence_segments: dict[str, int] = {}
+_sentences: OrderedDict[str, CachedSentence] = OrderedDict()
 _turn_sentences: OrderedDict[str, list[str]] = OrderedDict()
 _turn_segments: OrderedDict[str, int] = OrderedDict()
 
 
 def remember_sentence(
-    turn_id: str, sentence_id: str, text: str, segment_index: int = 0
+    turn_id: str,
+    sentence_id: str,
+    text: str,
+    segment_index: int = 0,
+    *,
+    persona: "TurnPersona | None" = None,
 ):
-    _sentences[sentence_id] = text
-    _sentence_segments[sentence_id] = segment_index
+    _sentences[sentence_id] = CachedSentence(text, segment_index, persona)
     _sentences.move_to_end(sentence_id)
     _turn_segments.setdefault(turn_id, segment_index)
     _turn_segments.move_to_end(turn_id)
@@ -23,8 +38,7 @@ def remember_sentence(
         sentence_ids.append(sentence_id)
     _turn_sentences.move_to_end(turn_id)
     while len(_sentences) > MAX_SENTENCES:
-        expired_id, _ = _sentences.popitem(last=False)
-        _sentence_segments.pop(expired_id, None)
+        _sentences.popitem(last=False)
     while len(_turn_sentences) > MAX_SENTENCES:
         expired_turn_id, _ = _turn_sentences.popitem(last=False)
         _turn_segments.pop(expired_turn_id, None)
@@ -39,18 +53,21 @@ def advance_turn_segment(turn_id: str) -> int:
     return segment_index
 
 
-def get_sentence(sentence_id: str) -> str | None:
-    text = _sentences.get(sentence_id)
-    if text is not None:
+def get_sentence_entry(sentence_id: str) -> CachedSentence | None:
+    sentence = _sentences.get(sentence_id)
+    if sentence is not None:
         _sentences.move_to_end(sentence_id)
-    return text
+    return sentence
+
+
+def get_sentence(sentence_id: str) -> str | None:
+    sentence = get_sentence_entry(sentence_id)
+    return sentence.text if sentence is not None else None
 
 
 def get_sentence_segment(sentence_id: str) -> int | None:
-    if sentence_id not in _sentence_segments:
-        return None
-    _sentences.move_to_end(sentence_id)
-    return _sentence_segments[sentence_id]
+    sentence = get_sentence_entry(sentence_id)
+    return sentence.segment_index if sentence is not None else None
 
 
 def get_turn_segment(turn_id: str) -> int | None:
@@ -67,6 +84,5 @@ def get_turn_sentence_ids(turn_id: str) -> list[str]:
 def clear():
     """Clear cached sentences (primarily useful in tests)."""
     _sentences.clear()
-    _sentence_segments.clear()
     _turn_sentences.clear()
     _turn_segments.clear()

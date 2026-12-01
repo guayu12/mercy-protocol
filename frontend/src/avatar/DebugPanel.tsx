@@ -7,13 +7,12 @@ const API_BASE = "http://127.0.0.1:8000";
 const TEST_SENTENCE = "你好，我是你的私人助理。今天想聊点什么呢？我会认真听你说的每一句话。";
 
 /** Dev-only overlay for exercising the avatar without the LLM. */
-export function DebugPanel({ engine, onClose }: { engine: AvatarEngine; onClose?: () => void }) {
+export function DebugPanel({ engine, onClose, onPreviewSpeech, onStopPreview }: { engine: AvatarEngine; onClose?: () => void; onPreviewSpeech?: (text: string) => Promise<void>; onStopPreview?: () => void }) {
     const [open, setOpen] = useState(true);
     const [, refresh] = useReducer(x => x + 1, 0);
     const [overrides, setOverrides] = useState<Record<string, number>>({});
     const [lighting, setLighting] = useState<LightingPreset>(engine.getLighting());
     const [quality, setQuality] = useState<Quality>(engine.getQuality());
-    const [framing, setFraming] = useState<Framing>(engine.getFraming());
     const [ttsBusy, setTtsBusy] = useState(false);
 
     useEffect(() => {
@@ -37,11 +36,12 @@ export function DebugPanel({ engine, onClose }: { engine: AvatarEngine; onClose?
     };
     useEffect(() => releaseTts, []);
 
-    const stop = () => { engine.stopSpeech(); releaseTts(); engine.setState("idle"); };
+    const stop = () => { if (onStopPreview) { onStopPreview(); return; } engine.stopSpeech(); releaseTts(); engine.setState("idle"); };
 
     const playTts = async () => {
         setTtsBusy(true);
         try {
+            if (onPreviewSpeech) { await onPreviewSpeech(TEST_SENTENCE); return; }
             const res = await fetch(`${API_BASE}/api/speech`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -113,8 +113,8 @@ export function DebugPanel({ engine, onClose }: { engine: AvatarEngine; onClose?
                                 onChange={e => { const q = e.target.value as Quality; setQuality(q); engine.setQuality(q); }}>
                                 {QUALITIES.map(q => <option key={q} value={q}>{q}</option>)}
                             </select>
-                            <select className="avatar-debug-select" aria-label="调试构图" value={framing}
-                                onChange={e => { const f = e.target.value as Framing; setFraming(f); engine.setFraming(f); }}>
+                            <select className="avatar-debug-select" aria-label="调试构图" value={engine.getFraming()}
+                                onChange={e => { engine.setFraming(e.target.value as Framing); refresh(); }}>
                                 {FRAMINGS.map(f => <option key={f} value={f}>{f}</option>)}
                             </select>
                         </div>
