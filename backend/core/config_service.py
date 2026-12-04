@@ -401,9 +401,7 @@ async def _test_memory(snapshot) -> None:
     key = models.provider_key("openai")
     if key is None:
         raise ConfigApiError(400, "missing_key", "缺少 key")
-    from chromadb.utils.embedding_functions import OpenAIEmbeddingFunction
-
-    embedder = OpenAIEmbeddingFunction(
+    embedder = models.metered_embedding_function(
         api_key=key[0],
         model_name=spec.model,
         api_base=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),

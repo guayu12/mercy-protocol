@@ -27,16 +27,19 @@ import { useAvatarSelection } from "./avatar/useAvatarSelection";
 import { Stage, type MediaStageData } from "./Stage";
 import { API_BASE } from "./api";
 import { ModelSettings, type EditableConfig } from "./ModelSettings";
+import { startCompanionVoiceInput } from "./chat/voice-turn";
 import { getChatTransport } from "./chat/chatModeTransport";
 import type {
   AppMode,
   BackendState,
   ChatEvent,
   DialogueMessage,
+  DisplayDelivery,
   Report,
   SpeechSentence,
   UploadedAttachment,
 } from "./chat/types";
+import { PresentedReply, sendDelivery } from "./chat/PresentedReply";
 import { SentenceActions } from "./chat/sentenceActions";
 import { showsHands } from "./avatar/publicMotionCatalog";
 import { spokenActions, vrmMenu } from "./avatar/actionMenu";
@@ -44,7 +47,7 @@ import { actionLabels, researchActions, type HumanoidActionId } from "./avatar/h
 import { BODY_ACTIONS, BODY_LABELS, isBodyAction } from "./avatar/xiaoxun/bodyMotion";
 import { AvatarHost } from "./components/AvatarHost";
 import { AvatarSwitcher } from "./components/AvatarSwitcher";
-import { ChatComposer } from "./components/ChatComposer";
+import { ChatComposer, COMPANION_INPUT_LIMIT } from "./components/ChatComposer";
 import { ReportFeed } from "./components/ReportFeed";
 import { ReportModal } from "./components/ReportModal";
 import "./App.css";
@@ -95,12 +98,30 @@ type UsageSnapshot = {
   }>;
 };
 
-type RetryInput = { message: string; attachments: UploadedAttachment[] };
+type RetryInput = { localRequestId?: string; message: string; attachments: UploadedAttachment[] };
 
 type SpeechFetch = {
   controller: AbortController;
   promise: Promise<Speech>;
 };
+
+async function requestAudition(id: string, thread: string, signal: AbortSignal, longPortion: boolean) {
+  const response = await fetch(`${API_BASE}/api/xiaoxun/audition/${encodeURIComponent(id)}?thread_id=${encodeURIComponent(thread)}`, {
+    method: "POST", redirect: "error",
+    headers: {"X-Mercy-Audition":"current-sentence", Accept:"application/x-ndjson", "X-Mercy-Tail-Ready":"1",
+      ...(longPortion ? {"X-Mercy-Long-Audition":"current-portion"} : {})},
+    signal: AbortSignal.any([signal, AbortSignal.timeout(180000)]),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw Error(typeof error.detail === "string" ? error.detail : "阶跃朗读暂不可用。");
+  }
+  return response;
+}
+
+function longSpeech(text: string) {
+  return Array.from(text).length > 120 || new TextEncoder().encode(text).length > 360;
+}
 
 function makeId(prefix: string) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -207,7 +228,13 @@ function isAbortError(error: unknown) {
   return error instanceof Error && error.name === "AbortError";
 }
 
-export function App() {
+export interface DialogueObserver {
+  state(state: AvatarState, speech: Speech | null, clock: () => number | null): void;
+  beforeVoice(signal: AbortSignal): Promise<void>;
+  interrupt(): void;
+}
+
+export function App({ dialogueObserver }: { dialogueObserver?: DialogueObserver } = {}) {
   const [sessionId] = useState(() => {
     const saved = localStorage.getItem("mercy.threadId");
     if (saved) return saved;
@@ -222,6 +249,19 @@ export function App() {
   const [isReportExpanded, setIsReportExpanded] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const isNarrow = viewportWidth <= 1100;
+  const [localCompanion, setLocalCompanion] = useState(import.meta.env.VITE_XIAOXUN_LOCAL === "1");
+  const writtenTurn = useRef<string | null>(null);
+  const [stepEnabled, setStepEnabled] = useState(false);
+  const [unconfirmedTurn, setUnconfirmedTurn] = useState<string | null>(null);
+  const [audition, setAudition] = useState<SpeechSentence | null>(null);
+  const [nextPart, setNextPart] = useState(0);
+  type VoiceMode = "step" | "local" | "off";
+  const longConsent = localStorage.getItem("mercy.stepLongConsent." + sessionId) === "1";
+  const stepConsent = localStorage.getItem("mercy.stepConsent." + sessionId) === "1";
+  const [voiceMode, setVoiceMode] = useState<VoiceMode>("local");
+  const voiceModeRef = useRef<VoiceMode>("local");
+  const [localAsr, setLocalAsr] = useState(false);
+  const voiceInput = useRef<ReturnType<typeof startCompanionVoiceInput> | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
@@ -261,11 +301,12 @@ export function App() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [hasUnreadReports, setHasUnreadReports] = useState(false);
   const [appMode, setAppMode] = useState<AppMode>(() =>
-    new URLSearchParams(location.search).get("xiaoxunPilot") === "1"
+    localCompanion || new URLSearchParams(location.search).get("xiaoxunPilot") === "1"
       || sessionStorage.getItem("mercy.appMode") === "chat" ? "chat" : "investigation");
-  const selection = useAvatarSelection(appMode);
+  const selection = useAvatarSelection(appMode, localCompanion);
   const isAvatarLoaded = selection.loaded;
   const [avatars, setAvatars] = useState<AvatarProfile[]>(() => [...BUILTIN_AVATARS]);
+  const availableAvatars = localCompanion ? avatars.filter(avatar => avatar.personaId === "xiaoxun") : avatars;
   const [avatarSwitcherOpen, setAvatarSwitcherOpen] = useState(false);
   const [bodyReset, setBodyReset] = useState(0);
   const [avatarActionCue, setAvatarActionCue] = useState<AvatarActionCue | null>(null);
@@ -294,6 +335,7 @@ export function App() {
   const [player] = useState(() => new SpeechPlayer());
   const performanceRun = useRef<AbortController | null>(null);
   const quietResearchTurn = useRef(false);
+  const audibleSentence = useRef<SpeechSentence | null>(null);
   const chatPlayback = useRef<AbortController | null>(null);
   const assistantName = activeAvatar.nickname || activeAvatar.name;
 
@@ -352,10 +394,11 @@ export function App() {
     if (activeFetch) return activeFetch.promise;
 
     const controller = new AbortController();
-    const promise = fetch(`${API_BASE}/api/speech/${encodeURIComponent(sentenceId)}`, {
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-    })
-      .then(readSpeech)
+    const response = fetch(
+      `${API_BASE}/api/speech/${encodeURIComponent(sentenceId)}`,
+      {redirect:"error", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(65000)])},
+    );
+    const promise = response.then(readSpeech)
       .then((audio) => {
         if (controller.signal.aborted) {
           URL.revokeObjectURL(audio.audioUrl);
@@ -379,12 +422,14 @@ export function App() {
   }, []);
 
   const prefetchNextSentence = useCallback(() => {
+    if (voiceModeRef.current !== "local") return;
     const next = speechQueueRef.current[0];
     if (!next || speechFailuresRef.current.has(next.id)) return;
     void getSpeechAudio(next.id).catch(() => undefined);
   }, [getSpeechAudio]);
 
   const cancelAvatarAction = useCallback(() => {
+    dialogueObserver?.interrupt();
     quietResearchTurn.current = false;
     sentenceActions.current = null;
     setBodyReset(value => value + 1);
@@ -402,7 +447,7 @@ export function App() {
     setAvatarEmotion(undefined);
     setPerformanceNotice("");
     return Boolean(interrupted);
-  }, [clearPerformanceCaption]);
+  }, [clearPerformanceCaption, dialogueObserver]);
 
   const pumpSpeechQueue = useCallback(async () => {
     if (isPumpingRef.current) return;
@@ -414,30 +459,72 @@ export function App() {
       while (!controller.signal.aborted) {
         const sentence = speechQueueRef.current.shift();
         if (!sentence) break;
-        setCaption({ source: "chat", text: sentence.text });
+        if (!localCompanion) setCaption({ source: "chat", text: sentence.text });
         const motion = sentenceActions.current;
         let owned: Speech | undefined;
         try {
           if (speechFailuresRef.current.delete(sentence.id)) throw new Error("语音预取失败");
-          const audio = await getSpeechAudio(sentence.id);
-          controller.signal.throwIfAborted();
-          speechCacheRef.current.delete(sentence.id);
-          owned = audio;
-          setSpeech(audio);
-          prefetchNextSentence();
-          await player.play(audio, controller.signal, () => {
+          const authorize = () => fetch(
+            `${API_BASE}/api/speech/${encodeURIComponent(sentence.id)}?thread_id=${encodeURIComponent(sessionId)}`,
+            { method: "HEAD", cache: "no-store", signal: controller.signal },
+          );
+          const started = () => {
+            audibleSentence.current = sentence;
             setIsAudioPlaying(true);
-            if (sentenceActions.current === motion) motion?.start(sentence.turn_id,sentence.id);
-          });
+            if (sentenceActions.current === motion) motion?.start(sentence.turn_id, sentence.id);
+          };
+          // Negotiate only for the already-authorized portion; consume either response on the same POST.
+          const direct = localCompanion && voiceModeRef.current === "step"
+            ? await requestAudition(sentence.id, sessionId, controller.signal, longSpeech(sentence.text)) : undefined;
+          if (dialogueObserver) await dialogueObserver.beforeVoice(controller.signal);
+          if (direct?.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() === "application/x-ndjson") {
+            const terminal = await player.playStream(direct, controller.signal, {
+              authorize,
+              started: () => { setCaption({source:"chat",text:sentence.text}); started(); },
+              receipt: (delivery, key, stage, position_ms) => {
+                if (delivery.turn_id === sentence.turn_id && delivery.thread_id === sessionId && delivery.sentence_id === sentence.id)
+                  sendDelivery({...delivery, stage, position_ms, receipt_key:key});
+              },
+            });
+            if (terminal === "unconfirmed") {
+              if (!controller.signal.aborted && activeTurnIdRef.current === sentence.turn_id) {
+                setUnconfirmedTurn(sentence.turn_id);
+                if (sentence.partNumber !== undefined) setNextPart(sentence.partNumber + 1);
+              }
+              continue;
+            }
+          } else {
+            const audio = direct ? await readSpeech(direct) : await getSpeechAudio(sentence.id);
+            controller.signal.throwIfAborted();
+            speechCacheRef.current.delete(sentence.id);
+            owned = audio;
+            let playbackKey: string | null = null;
+            if (localCompanion) {
+              const current = await authorize();
+              controller.signal.throwIfAborted();
+              if (!current.ok) continue;
+              playbackKey = current.headers.get("X-Mercy-Playback-Key");
+              setCaption({source:"chat",text:sentence.text});
+            }
+            setSpeech(audio);
+            prefetchNextSentence();
+            await player.play(audio, controller.signal, started, (stage, position_ms) => {
+              if (audio.delivery && playbackKey)
+                sendDelivery({...audio.delivery, stage, position_ms, receipt_key: playbackKey});
+            }, direct ? "step" : undefined);
+          }
           if (controller.signal.aborted) return;
+          if (sentence.partNumber !== undefined && activeTurnIdRef.current === sentence.turn_id) setNextPart(sentence.partNumber + 1);
           const spoken = spokenSentenceIdsRef.current.get(sentence.turn_id) ?? [];
           if (!spoken.includes(sentence.id)) spoken.push(sentence.id);
           spokenSentenceIdsRef.current.set(sentence.turn_id, spoken);
-        } catch {
+        } catch (error) {
           if (controller.signal.aborted) return;
           speechFailuresRef.current.delete(sentence.id);
-          addSystemNotice("本句语音不可用，已保留字幕。");
+          addSystemNotice(voiceModeRef.current === "step" && error instanceof Error
+            ? error.message + " 已保留文字。" : "本句语音不可用，已保留字幕。");
         } finally {
+          if (audibleSentence.current === sentence) audibleSentence.current = null;
           motion?.end(sentence.turn_id,sentence.id);
           setAvatarActionCue(cue => cue?.turnId === sentence.turn_id && cue.sentenceId === sentence.id ? null : cue);
           if (owned) URL.revokeObjectURL(owned.audioUrl);
@@ -453,7 +540,7 @@ export function App() {
         if (!requestControllerRef.current) activeTurnIdRef.current = null;
       }
     }
-  }, [getSpeechAudio, prefetchNextSentence, player, addSystemNotice]);
+  }, [getSpeechAudio, prefetchNextSentence, player, addSystemNotice, dialogueObserver, localCompanion, sessionId]);
 
   const enqueueSentence = useCallback((sentence: SpeechSentence) => {
     setListeningAfterCancel(false);
@@ -463,6 +550,40 @@ export function App() {
     if (isPumpingRef.current) prefetchNextSentence();
     else void pumpSpeechQueue();
   }, [prefetchNextSentence, pumpSpeechQueue]);
+
+  const readPortion = useCallback((sentence: SpeechSentence, index: number) => {
+    const part = voiceModeRef.current === "step" ? sentence.parts?.[index] : undefined;
+    enqueueSentence(part ? { ...part, turn_id: sentence.turn_id, partNumber: index } : sentence);
+  }, [enqueueSentence]);
+
+  const mutedRequest = useRef<AbortController | null>(null);
+  const stopChatAudio = useCallback((preserveAudible = false) => {
+    setAudition(null);
+    for (const request of speechFetchesRef.current.values()) request.controller.abort();
+    speechFetchesRef.current.clear();
+    for (const audio of speechCacheRef.current.values()) URL.revokeObjectURL(audio.audioUrl);
+    speechCacheRef.current.clear();
+    speechFailuresRef.current.clear();
+    speechQueueRef.current = [];
+    if (preserveAudible && audibleSentence.current) return;
+    audibleSentence.current = null;
+    chatPlayback.current?.abort();
+    chatPlayback.current = null;
+    audioEpochRef.current += 1;
+    isPumpingRef.current = false;
+    setSpeech(null);
+    setIsAudioPlaying(false);
+    setHasQueuedSpeech(false);
+  }, []);
+
+  function changeVoiceMode(mode: VoiceMode) {
+    if (mode === "step" && !stepConsent) return;
+    stopChatAudio();
+    setAudition(audition);
+    voiceModeRef.current = mode;
+    setVoiceMode(mode);
+    localStorage.setItem("mercy.voiceMode." + sessionId, mode);
+  }
 
   const interruptActiveTurn = useCallback(() => {
     cancelAvatarAction();
@@ -478,9 +599,11 @@ export function App() {
       const spokenIds = [...(spokenSentenceIdsRef.current.get(turnId) ?? [])];
       pendingInterruptedRef.current = { turn_id: turnId, spoken_sentence_ids: spokenIds };
       const spokenText = spokenIds.map((id) => sentenceTextRef.current.get(id) ?? "").join("");
+      const keepWritten = writtenTurn.current === turnId;
+      if (keepWritten) setCaption(null);
       setMessages((previous) =>
         previous.map((message) =>
-          message.turnId === turnId
+          !keepWritten && message.turnId === turnId
             ? { ...message, content: spokenText, interrupted: true }
             : message,
         ),
@@ -489,16 +612,7 @@ export function App() {
 
     requestControllerRef.current?.abort();
     requestControllerRef.current = null;
-    for (const request of speechFetchesRef.current.values()) request.controller.abort();
-    speechFetchesRef.current.clear();
-    for (const audio of speechCacheRef.current.values()) URL.revokeObjectURL(audio.audioUrl);
-    speechCacheRef.current.clear();
-    speechFailuresRef.current.clear();
-    speechQueueRef.current = [];
-    chatPlayback.current?.abort();
-    chatPlayback.current = null;
-    audioEpochRef.current += 1;
-    isPumpingRef.current = false;
+    stopChatAudio();
     activeTurnIdRef.current = null;
     setSpeech(null);
     setIsAudioPlaying(false);
@@ -507,7 +621,7 @@ export function App() {
     setBackendState("idle");
     setAvatarActionCue(null);
     setAvatarEmotion(undefined);
-  }, [cancelAvatarAction]);
+  }, [cancelAvatarAction, stopChatAudio]);
 
   useEffect(() => {
     window.addEventListener("pagehide", interruptActiveTurn);
@@ -550,15 +664,27 @@ export function App() {
       return;
     }
     const controller = new AbortController();
-    fetch(`${API_BASE}/api/capabilities`, { signal: controller.signal })
+    fetch(`${API_BASE}/api/capabilities?thread_id=${encodeURIComponent(sessionId)}`, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(`Capabilities request failed: ${response.status}`);
         return (await response.json()) as {
+          xiaoxun_local?: boolean;
+          xiaoxun_asr?: boolean;
+          step_audition?: boolean;
           max_tier?: boolean;
           image_input?: boolean;
         };
       })
       .then((capabilities) => {
+        setLocalCompanion(capabilities.xiaoxun_local === true);
+        setLocalAsr(capabilities.xiaoxun_asr === true);
+        const allowed = capabilities.step_audition === true;
+        setStepEnabled(allowed);
+        const saved = localStorage.getItem("mercy.voiceMode." + sessionId);
+        const mode = allowed && saved === "off" ? "off"
+          : allowed && stepConsent && saved !== "local" ? "step" : "local";
+        voiceModeRef.current = mode;
+        setVoiceMode(mode);
         const available = capabilities.max_tier === true;
         setMaxTierAvailable(available);
         setImageInputAvailable(capabilities.image_input === true);
@@ -566,7 +692,7 @@ export function App() {
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [backendConnected, configVersion]);
+  }, [backendConnected, configVersion, sessionId]);
 
   useEffect(() => {
     if (!backendConnected || sessionRestoredRef.current) return;
@@ -755,6 +881,27 @@ export function App() {
 
   useEffect(() => {
     if (!isListening) return;
+    if (localCompanion) {
+      const session = startCompanionVoiceInput({
+        onHold: () => addSystemNotice("调查已暂停。说“继续查”可以恢复。"),
+        onDraft: () => {},
+        onFinal: text => setQuery(previous => previous ? previous + " " + text : text),
+        onError: addSystemNotice,
+        onEnd: () => setIsListening(false),
+      }, localAsr, sessionId);
+      voiceInput.current = session;
+      const cancel = () => { session.cancel(); setIsListening(false); };
+      const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") cancel(); };
+      const onVisibility = () => { if (document.hidden) cancel(); };
+      window.addEventListener("keydown", onKey);
+      document.addEventListener("visibilitychange", onVisibility);
+      return () => {
+        session.cancel();
+        voiceInput.current = null;
+        window.removeEventListener("keydown", onKey);
+        document.removeEventListener("visibilitychange", onVisibility);
+      };
+    }
     const Recognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!Recognition) {
       setIsListening(false);
@@ -782,7 +929,7 @@ export function App() {
         // Recognition may already have stopped.
       }
     };
-  }, [isListening]);
+  }, [isListening, localCompanion, localAsr, sessionId, addSystemNotice]);
 
   useEffect(
     () => () => {
@@ -840,23 +987,136 @@ export function App() {
     return () => window.cancelAnimationFrame(frame);
   }, [applyReportHighlight, isReportExpanded, pendingReportHighlight, reports, stage]);
 
+  const taskDeliveryChecks = useRef(new Map<string, AbortController>());
+  const hiddenDeliveryTurns = useRef(new Set<string>());
+  const deliveryPrefix = "mercy.task-delivery." + sessionId + ".";
+  const initialTaskDeliveries = useRef<{prefix: string; handles: Array<[string, string]>} | null>(null);
+  if (initialTaskDeliveries.current?.prefix !== deliveryPrefix) {
+    // Capture handles before session restoration. Another tab may finish while this
+    // one still has a session snapshot from before the pending answer was persisted.
+    const handles: Array<[string, string]> = [];
+    for (const key of Object.keys(localStorage)) {
+      const turn = key.startsWith(deliveryPrefix) ? localStorage.getItem(key) : null;
+      if (turn) handles.push([key.slice(deliveryPrefix.length), turn]);
+    }
+    initialTaskDeliveries.current = {prefix: deliveryPrefix, handles};
+  }
+  const forgetTaskDelivery = useCallback((command: string) => {
+    localStorage.removeItem(deliveryPrefix + command);
+    taskDeliveryChecks.current.get(command)?.abort();
+    taskDeliveryChecks.current.delete(command);
+  }, [deliveryPrefix]);
+
+  const watchTaskDelivery = useCallback((command: string, turn: string) => {
+    if (taskDeliveryChecks.current.has(command)) return;
+    const controller = new AbortController();
+    taskDeliveryChecks.current.set(command, controller);
+    void (async () => {
+      try {
+        for (let attempt = 0; attempt < 30 && !controller.signal.aborted; attempt++) {
+          const response = await fetch(`${API_BASE}/api/xiaoxun/recover-delivery`, {
+            method: "POST", cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({thread_id: sessionId, command_id: command}),
+          }).catch(() => null);
+          if (controller.signal.aborted) return;
+          if (response?.status === 200) {
+            const recovered: {turn_id: string; text: string; delivery: DisplayDelivery} | null =
+              await response.json().catch(() => null);
+            if (controller.signal.aborted) return;
+            if (recovered?.turn_id === turn && !hiddenDeliveryTurns.current.has(turn)) {
+              setMessages(previous => {
+                const assistant = previous.findIndex(message => message.role === "assistant" && message.turnId === turn);
+                if (assistant >= 0) return previous.map((message, index) => index === assistant
+                  ? {...message, content: recovered.text, delivery: recovered.delivery} : message);
+                const user = previous.findIndex(message => message.role === "user" && message.turnId === turn);
+                if (user < 0) return previous;
+                return [...previous.slice(0, user + 1), {
+                  id: turn, turnId: turn, role: "assistant", content: recovered.text,
+                  delivery: recovered.delivery, createdAt: previous[user].createdAt,
+                }, ...previous.slice(user + 1)];
+              });
+            }
+            if (recovered) {
+              forgetTaskDelivery(command);
+              return;
+            }
+          }
+          if (response && [403, 404, 409, 422].includes(response.status)) {
+            forgetTaskDelivery(command);
+            return;
+          }
+          await new Promise<void>(resolve => {
+            const end = () => {
+              window.clearTimeout(timer);
+              controller.signal.removeEventListener("abort", end);
+              resolve();
+            };
+            const timer = window.setTimeout(end, Math.min(250 * 2 ** attempt, 3000));
+            controller.signal.addEventListener("abort", end, {once: true});
+          });
+        }
+      } finally {
+        if (taskDeliveryChecks.current.get(command) === controller) taskDeliveryChecks.current.delete(command);
+      }
+    })();
+  }, [forgetTaskDelivery, sessionId]);
+
+  useEffect(() => {
+    if (!localCompanion || !backendConnected) return;
+    const restore = () => {
+      if (!sessionRestoredRef.current) return;
+      for (const [command, turn] of initialTaskDeliveries.current?.handles ?? []) {
+        watchTaskDelivery(command, turn);
+      }
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(deliveryPrefix)) {
+          const turn = localStorage.getItem(key);
+          if (turn) watchTaskDelivery(key.slice(deliveryPrefix.length), turn);
+        }
+      }
+    };
+    let retries = 0;
+    const timer = window.setInterval(() => {
+      if (++retries >= 40 || sessionRestoredRef.current) window.clearInterval(timer);
+      if (sessionRestoredRef.current) restore();
+    }, 250);
+    return () => {
+      window.clearInterval(timer);
+      const checks = taskDeliveryChecks.current;
+      for (const controller of checks.values()) controller.abort();
+      checks.clear();
+    };
+  }, [backendConnected, deliveryPrefix, localCompanion, watchTaskDelivery]);
+
   const handleChatEvent = useCallback(
     (event: ChatEvent, speakerName: string) => {
       switch (event.type) {
+        case "playback.stop":
+          if (localCompanion && activeTurnIdRef.current === event.turn_id) stopChatAudio();
+          break;
         case "turn":
+          setUnconfirmedTurn(null);
+          if (localCompanion && !event.preserve_playback && audibleSentence.current
+              && audibleSentence.current.turn_id !== event.turn_id) stopChatAudio();
           activeTurnIdRef.current = event.turn_id;
           spokenSentenceIdsRef.current.set(event.turn_id, []);
-          setMessages((previous) => [
-            ...previous,
-            {
-              id: event.turn_id,
-              turnId: event.turn_id,
-              role: "assistant",
-              speakerName,
-              content: "",
-              createdAt: Date.now(),
-            },
-          ]);
+          setMessages((previous) => {
+            if (localCompanion && previous.some(message => message.role === "assistant" && message.turnId === event.turn_id)) {
+              return previous;
+            }
+            return [
+              ...previous,
+              {
+                id: event.turn_id,
+                turnId: event.turn_id,
+                role: "assistant",
+                speakerName,
+                content: "",
+                createdAt: Date.now(),
+              },
+            ];
+          });
           break;
         case "status":
           if (event.state === "thinking") {
@@ -869,6 +1129,28 @@ export function App() {
             setBackendState("idle");
             setWorkingLabel("");
           }
+          break;
+        case "chat.audio":
+          if (activeTurnIdRef.current === event.turn_id) {
+            if (localCompanion) setAudition(event);
+            setNextPart(0);
+            const needsLongConsent = voiceModeRef.current === "step" && !longConsent && longSpeech(event.text);
+            if (voiceModeRef.current !== "off" && !needsLongConsent) readPortion(event, 0);
+          }
+          break;
+        case "chat.text":
+          if (activeTurnIdRef.current !== event.turn_id) break;
+          writtenTurn.current = event.turn_id;
+          if (event.hidden_turns?.length) {
+            const hidden = new Set(event.hidden_turns);
+            for (const turn of hidden) hiddenDeliveryTurns.current.add(turn);
+            setMessages(previous => previous.filter(message =>
+              message.role !== "assistant" || !message.turnId || !hidden.has(message.turnId)));
+          }
+          setMessages(previous => previous.map(message =>
+            message.role === "assistant" && message.turnId === event.turn_id
+              ? { ...message, content: event.text, delivery: event.delivery } : message));
+          setCaption({source: "chat", text: event.text});
           break;
         case "speech.sentence":
           setMessages((previous) => {
@@ -980,16 +1262,24 @@ export function App() {
           break;
       }
     },
-    [enqueueSentence],
+    [enqueueSentence, readPortion, localCompanion, longConsent, addSystemNotice, stopChatAudio],
   );
 
   const handleSend = useCallback(async (retryInput?: RetryInput) => {
     if (switchingAvatar) return;
-    const interruptedPerformance = cancelAvatarAction();
-    const message = retryInput?.message ?? query.trim();
+    const message = retryInput?.message ?? (localCompanion ? query : query.trim());
+    if (localCompanion && Array.from(message).length > COMPANION_INPUT_LIMIT) return;
     const pendingAttachments = retryInput?.attachments ?? attachments;
-    if (!message && pendingAttachments.length === 0) return;
-    if (
+    if (!message.trim() && pendingAttachments.length === 0) return;
+    const interruptedPerformance = cancelAvatarAction();
+    setAudition(null);
+    if (voiceInput.current) { voiceInput.current.cancel(); setIsListening(false); }
+    if (localCompanion) {
+      // A new turn supersedes any unread audio. Only the already-started clip may continue
+      // until the server classifies this input or explicitly revokes playback.
+      requestControllerRef.current?.abort();
+      stopChatAudio(message.trim() !== "停播");
+    } else if (
       activeTurnIdRef.current ||
       requestControllerRef.current ||
       speechQueueRef.current.length > 0 ||
@@ -1010,24 +1300,31 @@ export function App() {
         if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
       }
     }
+    const localRequestId = localCompanion ? retryInput?.localRequestId ?? crypto.randomUUID() : undefined;
     const reportFailure = (message: string) => {
       const noticeId = addSystemNotice(message);
-      setRetry({ noticeId, input: { message: text, attachments: pendingAttachments } });
+      setRetry({ noticeId, input: { message: text, attachments: pendingAttachments, localRequestId } });
     };
-    setMessages((previous) => [
-      ...previous,
-      {
-        id: makeId("user"),
-        role: "user",
-        content: text,
-        attachments: pendingAttachments.map(({ media_id, kind, filename }) => ({
-          media_id,
-          kind,
-          filename,
-        })),
-        createdAt: Date.now(),
-      },
-    ]);
+    const userMessageId = localRequestId ?? makeId("user");
+    setMessages((previous) => {
+      if (localRequestId && previous.some(message => message.role === "user" && message.id === userMessageId)) {
+        return previous;
+      }
+      return [
+        ...previous,
+        {
+          id: userMessageId,
+          role: "user",
+          content: text,
+          attachments: pendingAttachments.map(({ media_id, kind, filename }) => ({
+            media_id,
+            kind,
+            filename,
+          })),
+          createdAt: Date.now(),
+        },
+      ];
+    });
 
     const controller = new AbortController();
     const offered = [...liveActionIds.current];
@@ -1040,16 +1337,20 @@ export function App() {
     setIsLoading(true);
     setBackendState("thinking");
     setWorkingLabel("");
+    let pendingDeliveryTurn: string | undefined;
     try {
-      const transport = getChatTransport(appMode);
+      // In the dedicated pilot, focus and chat are two views of the same Xiaoxun conversation.
+      const conversationMode = localCompanion ? "chat" : appMode;
+      const transport = getChatTransport(conversationMode);
       let overloadShown = false;
       await transport.send(
         {
-          mode: appMode,
+          mode: conversationMode,
           avatarActionIds: offered,
-          personaId: activeAvatar.personaId,
+          personaId: localCompanion ? "xiaoxun" : activeAvatar.personaId,
           voiceId: activeAvatar.voiceId,
           message: text,
+          localRequestId,
           threadId: sessionId,
           attachments: pendingAttachments.map((attachment) => attachment.media_id),
           screenState: {
@@ -1062,8 +1363,21 @@ export function App() {
         },
         {
           onEvent: event => {
-            if (controller.signal.aborted) return;
-            if (event.type === "turn") motion.bind(event.turn_id);
+            if (controller.signal.aborted || (event.type === "chat.audio" && mutedRequest.current === controller)) return;
+            if (event.type === "turn") {
+              motion.bind(event.turn_id);
+              if (localRequestId) setMessages(previous => previous.map(message => message.id === userMessageId
+                ? {...message, turnId: event.turn_id} : message));
+            }
+            if (event.type === "chat.text" && localRequestId) {
+              if (event.task_pending) {
+                localStorage.setItem(deliveryPrefix + localRequestId, event.turn_id);
+                pendingDeliveryTurn = event.turn_id;
+              } else if (event.delivery) {
+                pendingDeliveryTurn = undefined;
+                forgetTaskDelivery(localRequestId);
+              }
+            }
             if (event.type === "avatar_action") {
               if (sentenceActions.current === motion) motion.receive(event);
               return;
@@ -1082,8 +1396,13 @@ export function App() {
         controller.signal,
       );
     } catch (error) {
-      if (!controller.signal.aborted) reportFailure(error instanceof Error ? error.message : "对话请求失败。");
+      if (!controller.signal.aborted && requestControllerRef.current === controller) {
+        setBackendState("idle");
+        setWorkingLabel("");
+        reportFailure(error instanceof Error ? error.message : "对话请求失败。");
+      }
     } finally {
+      if (localRequestId && pendingDeliveryTurn) watchTaskDelivery(localRequestId, pendingDeliveryTurn);
       if (requestControllerRef.current === controller) {
         requestControllerRef.current = null;
         setIsLoading(false);
@@ -1096,7 +1415,7 @@ export function App() {
         activeTurnIdRef.current = null;
       }
     }
-  }, [activeAvatar, switchingAvatar, selection.committed, cancelAvatarAction, addSystemNotice, appMode, attachments, deepMode, handleChatEvent, interruptActiveTurn, query, sessionId, stage, stageCurrentMediaId]);
+  }, [localCompanion, activeAvatar, switchingAvatar, selection.committed, cancelAvatarAction, addSystemNotice, appMode, attachments, deepMode, handleChatEvent, interruptActiveTurn, stopChatAudio, query, sessionId, stage, stageCurrentMediaId, deliveryPrefix, forgetTaskDelivery, watchTaskDelivery]);
 
   const handleImageSelect = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
@@ -1157,8 +1476,10 @@ export function App() {
 
   const handleComposerChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const next = event.target.value;
-    if (next && !query) interruptActiveTurn();
-    else cancelAvatarAction();
+    if (!localCompanion) {
+      if (next && !query) interruptActiveTurn();
+      else cancelAvatarAction();
+    }
     setQuery(next);
   };
 
@@ -1170,7 +1491,15 @@ export function App() {
   };
 
   const handleMicToggle = () => {
-    if (!isListening) interruptActiveTurn();
+    if (isListening && voiceInput.current) {
+      voiceInput.current.finish();
+      return;
+    }
+    if (!isListening && localCompanion) {
+      mutedRequest.current = requestControllerRef.current;
+      stopChatAudio();
+      cancelAvatarAction();
+    } else if (!isListening) interruptActiveTurn();
     else cancelAvatarAction();
     setIsListening((previous) => !previous);
   };
@@ -1201,6 +1530,10 @@ export function App() {
           : backendState === "working"
             ? { state: "thinking", label: workingLabel || "正在处理" }
             : { state: "idle", label: "空闲" };
+  const displayedState = listeningAfterCancel ? "listening" : status.state as AvatarState;
+  useEffect(() => {
+    dialogueObserver?.state(displayedState, speech, player.time);
+  }, [dialogueObserver, displayedState, speech, player]);
   const latestReport = reports[reports.length - 1];
   const latestReportSummary = latestReport
     ? reportSummary(latestReport.markdown, latestReport.title)
@@ -1304,6 +1637,7 @@ export function App() {
         try {
           speechAsset = localSpeech ?? await synthesizeLine(beat.line, activeAvatar.voiceId, run.signal);
           run.signal.throwIfAborted();
+          if (dialogueObserver) await dialogueObserver.beforeVoice(run.signal);
           setSpeech(speechAsset);
           await player.play(speechAsset, run.signal, () => {
             showBeat(true);
@@ -1393,7 +1727,36 @@ export function App() {
         </div>
         {(message.content || message.attachments?.length) ? (
           <div className="dialogue-bubble">
-            {message.content && <p>{message.content}</p>}
+            {message.content && <PresentedReply delivery={message.delivery}>{localCompanion && message.role === "assistant"
+              ? message.content.split(/(https:\/\/docs\.(?:github|gitlab)\.com\/[^\s]+)/g).map((part, i) =>
+                i % 2 ? <a key={i} href={part} target="_blank" rel="noreferrer">{part}</a> : part)
+              : message.content}</PresentedReply>}
+            {message.role === "assistant" && message.turnId === unconfirmedTurn &&
+              <small role="status">这段音频已播完，阶跃未返回结束确认。</small>}
+            {localCompanion && audition && message.role === "assistant" && message.turnId === audition.turn_id && (
+              <div>
+                {hasQueuedSpeech || isAudioPlaying ? (
+                  <button type="button" className="xiaoxun-demo-btn" onClick={() => {
+                    stopChatAudio();
+                    setAudition(audition);
+                  }}>停止朗读</button>
+                ) : (
+                  <button type="button" className="xiaoxun-demo-btn"
+                    disabled={voiceMode === "off" || isListening}
+                    onClick={() => {
+                      const index = audition.parts && nextPart < audition.parts.length ? nextPart : 0;
+                      setNextPart(index);
+                      readPortion(audition, index);
+                    }}>
+                    {voiceMode === "step" && !longConsent && longSpeech(audition.text)
+                      ? "同意发送本部分给阶跃并朗读" : voiceMode === "step" && audition.parts && nextPart < audition.parts.length
+                      ? `继续朗读第 ${nextPart + 1} 部分（共 ${audition.parts.length} 部分）` : "朗读当前回复"}
+                  </button>
+                )}
+                {voiceMode === "step" && audition.parts &&
+                  <small>每部分首次向阶跃发送时使用 1 次名额，下一部分等你点击。</small>}
+              </div>
+            )}
             {retry?.noticeId === message.id && (
               <button type="button" className="xiaoxun-demo-btn" disabled={isLoading}
                 onClick={() => void handleSend(retry.input)}>重试</button>
@@ -1403,7 +1766,7 @@ export function App() {
                 <img
                   className="dialogue-image"
                   key={attachment.media_id}
-                  src={`${API_BASE}/api/media/${attachment.media_id}`}
+                  src={`${API_BASE}/api/media/${attachment.media_id}${localCompanion ? `?thread_id=${encodeURIComponent(sessionId)}` : ""}`}
                   alt={attachment.filename}
                 />
               ) : attachment.kind === "video" ? (
@@ -1536,6 +1899,12 @@ export function App() {
         </div>
 
         <div className="topbar-right">
+          {stepEnabled && <label>小寻声音 <select aria-label="小寻声音" value={voiceMode}
+            onChange={event => changeVoiceMode(event.target.value as VoiceMode)}>
+            <option value="step" disabled={!stepConsent}>阶跃 · 甜润女声</option>
+            <option value="local">本地声音</option><option value="off">关闭语音</option>
+          </select></label>}
+          {stepEnabled && !stepConsent && <a href="/deepseek.html">开启阶跃朗读</a>}
           {!isChatMode && maxTierAvailable && (
             <button
               className={`deep-mode-toggle ${deepMode ? "active" : ""}`}
@@ -1583,10 +1952,10 @@ export function App() {
                 </div>
                 {leftExpanded && (
                   <AvatarSwitcher
-                    avatars={avatars}
+                    avatars={availableAvatars}
                     activeId={activeAvatar.id}
                     onSelect={handleSelectAvatar}
-                    onImportVrm={handleImportVrm}
+                    onImportVrm={localCompanion ? undefined : handleImportVrm}
                     onRemoveLocal={handleRemoveLocalAvatar}
                     variant="inline"
                   />
@@ -1837,6 +2206,7 @@ export function App() {
               )}
 
               <ChatComposer
+                inputLimit={localCompanion ? COMPANION_INPUT_LIMIT : undefined}
                 assistantName={assistantName}
                 query={query}
                 attachments={attachments}
@@ -1887,7 +2257,7 @@ export function App() {
                 onPreviewSpeech={runPerformance}
                 onStopPreview={cancelAvatarAction}
                 speech={speech}
-                state={listeningAfterCancel ? "listening" : status.state as AvatarState}
+                state={displayedState}
                 quality={avatarQuality}
                 framing={isChatMode ? "full-body" : studyCamera ? "study" : handCamera ? "upper" : selection.request.profile.renderer === "vrm" && selection.request.profile.personaId === "xiaoxun"
                   ? (compactFocus ? "face" : "bust") : "auto"}
@@ -1905,7 +2275,7 @@ export function App() {
                     className={`avatar-name-pill is-interactive ${avatarSwitcherOpen ? "open" : ""}`}
                     aria-haspopup="menu"
                     aria-expanded={avatarSwitcherOpen}
-                    title="切换虚拟角色或导入本地 VRM"
+                    title={localCompanion ? "切换小寻外观" : "切换虚拟角色或导入本地 VRM"}
                     onClick={() => setAvatarSwitcherOpen((value) => !value)}
                     data-testid="avatar-switcher-trigger"
                   >
@@ -1933,10 +2303,10 @@ export function App() {
                         transition={{ duration: 0.16, ease: MODE_EASE }}
                       >
                         <AvatarSwitcher
-                          avatars={avatars}
+                          avatars={availableAvatars}
                           activeId={activeAvatar.id}
                           onSelect={handleSelectAvatar}
-                          onImportVrm={handleImportVrm}
+                          onImportVrm={localCompanion ? undefined : handleImportVrm}
                           onRemoveLocal={handleRemoveLocalAvatar}
                           onClose={() => setAvatarSwitcherOpen(false)}
                           variant="popover"
@@ -2117,6 +2487,7 @@ export function App() {
                   data-testid="chat-stage-composer"
                 >
                   <ChatComposer
+                inputLimit={localCompanion ? COMPANION_INPUT_LIMIT : undefined}
                     assistantName={assistantName}
                     query={query}
                     attachments={attachments}
@@ -2124,7 +2495,7 @@ export function App() {
                     isListening={isListening}
                     isLoading={isLoading}
                     switchingAvatar={switchingAvatar}
-                    placeholder={`和 ${assistantName} 随便聊聊…`}
+                    placeholder={localCompanion ? "问小寻：GitHub 和 GitLab 的草稿能合并吗？" : `和 ${assistantName} 随便聊聊…`}
                     fileInputRef={fileInputRef}
                     onFileSelect={handleImageSelect}
                     onRemoveAttachment={handleRemoveAttachment}

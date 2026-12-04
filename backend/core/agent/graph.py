@@ -495,7 +495,7 @@ def _image_data_url(path: str) -> str | None:
     try:
         return image_data_url_from_path(path)
     except Exception as error:
-        log_bus.emit("warn", "MEDIA", f"could not decode uploaded image: {error}")
+        log_bus.emit("warn", "MEDIA", f"could not decode uploaded image: {type(error).__name__}")
         return None
 
 
@@ -523,7 +523,7 @@ async def _prepare_user_media(
             if data_url:
                 image_urls.append((legacy["media_id"], data_url))
         except Exception as error:
-            log_bus.emit("warn", "MEDIA", f"ignored legacy image attachment: {error}")
+            log_bus.emit("warn", "MEDIA", f"ignored legacy image attachment: {type(error).__name__}")
 
     cache_limit = cache_limit_bytes()
     for media_id in attachments or []:
@@ -547,7 +547,7 @@ async def _prepare_user_media(
             if data_url:
                 image_urls.append((media_id, data_url))
         except Exception as error:
-            log_bus.emit("warn", "MEDIA", f"ignored image attachment {media_id}: {error}")
+            log_bus.emit("warn", "MEDIA", f"ignored image attachment: {type(error).__name__}")
 
     if video_ids:
         has_video_analysis = "analyze_video" in runtime.tool_names()

@@ -6,7 +6,7 @@ interface AvatarSwitcherProps {
   avatars: AvatarProfile[];
   activeId: string;
   onSelect: (id: string) => void;
-  onImportVrm: (file: File) => void;
+  onImportVrm?: (file: File) => void;
   onRemoveLocal: (id: string) => void;
   onClose?: () => void;
   variant?: "popover" | "inline";
@@ -50,7 +50,7 @@ export function AvatarSwitcher({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    onImportVrm(file);
+    onImportVrm?.(file);
     onClose?.();
   };
 
@@ -131,7 +131,7 @@ export function AvatarSwitcher({
         })}
       </div>
 
-      <div className="avatar-switcher-footer">
+      {onImportVrm && <div className="avatar-switcher-footer">
         <input
           ref={fileInputRef}
           type="file"
@@ -148,7 +148,7 @@ export function AvatarSwitcher({
           <Upload size={13} aria-hidden="true" />
           <span>导入本地 .vrm 模型</span>
         </button>
-      </div>
+      </div>}
     </div>
   );
 }

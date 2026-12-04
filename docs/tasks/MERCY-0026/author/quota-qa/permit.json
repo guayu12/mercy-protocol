@@ -1,0 +1,6 @@
+{
+  "audience": "qa",
+  "slot": 23,
+  "reserved_usd": "0.03",
+  "original_permit": "docs/tasks/MERCY-0026/author/quota-qa/permit.json"
+}

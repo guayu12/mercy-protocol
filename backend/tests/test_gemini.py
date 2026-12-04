@@ -1774,7 +1774,7 @@ async def test_cleanup_loop_starts_with_background_startup_sweep(
 
 @pytest.mark.asyncio
 async def test_shutdown_cleanup_timeout_is_bounded_and_generic(
-    monkeypatch, caplog
+    monkeypatch, tmp_path
 ):
     import main
 
@@ -1797,11 +1797,13 @@ async def test_shutdown_cleanup_timeout_is_bounded_and_generic(
     monkeypatch.setattr(main.session_store, "close_store", noop)
     monkeypatch.setattr(main, "GEMINI_FILE_SHUTDOWN_TIMEOUT_SECONDS", 0.01)
 
-    with caplog.at_level(logging.WARNING):
-        async with main.lifespan(main.app):
-            pass
-    assert "Gemini file shutdown cleanup timed out" in caplog.text
-    assert "files/" not in caplog.text
+    monkeypatch.setenv("MERCY_LOG_DIR", str(tmp_path / "runtime-logs"))
+    async with main.lifespan(main.app):
+        pass
+    log = next((tmp_path / "runtime-logs").glob("*.jsonl")).read_text()
+    assert any(event["event"] == "gemini.shutdown_cleanup_timeout" and event["level"] == "WARNING"
+               for event in map(json.loads, log.splitlines()))
+    assert "files/" not in log
 
 
 @pytest.mark.asyncio

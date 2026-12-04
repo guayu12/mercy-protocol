@@ -60,6 +60,12 @@ export interface VrmPresentation {
     fullBodyWidthRatio?: number;
 }
 
+/** Optional local Lab overlay. Applied after normal animation, before VRM propagation. */
+export interface LabPerformance {
+    seconds(): number;
+    apply(vrm: VRM, camera: THREE.PerspectiveCamera, dt: number): void;
+}
+
 export class AvatarEngine {
     private actions?: HumanoidActions;
     private presentation: VrmPresentation = {};
@@ -124,7 +130,7 @@ export class AvatarEngine {
     readonly stats: AvatarStats = { fps: 0, targetFps: 30, drawCalls: 0, triangles: 0, textures: 0, geometries: 0 };
 
     /** Throws if WebGL is unavailable. */
-    constructor(container: HTMLElement, private readonly previewPose?: (vrm: VRM, now: number) => void) {
+    constructor(container: HTMLElement, private readonly previewPose?: (vrm: VRM, now: number) => void, private readonly labPerformance?: LabPerformance) {
         this.container = container;
         this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: "low-power" });
         this.renderer.info.autoReset = false;
@@ -539,10 +545,10 @@ export class AvatarEngine {
         this.lastFrame = now;
         this.timer.update(now);
         const dt = Math.min(this.timer.getDelta(), 0.1);
-        const t = this.timer.getElapsed();
+        const t = this.labPerformance?.seconds() ?? this.timer.getElapsed();
         this.renderer.info.reset();
         this.stepCameraTransition(dt);
-        this.updateCamera(this.previewPose ? 0 : t);
+        this.updateCamera(this.previewPose || this.labPerformance ? 0 : t);
         this.backdrop.uniforms.uTime.value = t;
         if (this.vrm) {
             // A Lab pose owns the rig for the entire take, including the neutral frames.
@@ -551,6 +557,7 @@ export class AvatarEngine {
                 this.actions?.restoreBase();
                 this.animate(this.vrm, t, dt);
                 this.actions?.apply(now);
+                this.labPerformance?.apply(this.vrm, this.camera, dt);
             }
             this.vrm.update(dt);
         }
@@ -601,12 +608,13 @@ export class AvatarEngine {
 
         const em = vrm.expressionManager;
         if (em) {
-            if (this.blinkStart < 0 && t > this.nextBlink) this.blinkStart = t;
+            const blinkTime = this.timer.getElapsed();
+            if (this.blinkStart < 0 && blinkTime > this.nextBlink) this.blinkStart = blinkTime;
             let blink = 0;
             if (this.blinkStart >= 0) {
-                const p = (t - this.blinkStart) / 0.16;
+                const p = (blinkTime - this.blinkStart) / 0.16;
                 blink = p < 1 ? Math.sin(p * Math.PI) : 0;
-                if (p >= 1) { this.blinkStart = -1; this.nextBlink = t + 2 + Math.random() * 4; }
+                if (p >= 1) { this.blinkStart = -1; this.nextBlink = blinkTime + 2 + Math.random() * 4; }
             }
             this.happy += ((reacting ? 1 : 0) - this.happy) * Math.min(1, dt * 8);
             const allowed = this.presentation.allowedExpressions;

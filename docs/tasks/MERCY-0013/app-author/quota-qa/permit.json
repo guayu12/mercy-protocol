@@ -1,0 +1,12 @@
+{
+  "original_permit": "docs/tasks/MERCY-0013/app-author/quota-qa/permit.json",
+  "audience": "qa",
+  "slots": [
+    10,
+    11,
+    12,
+    13
+  ],
+  "provider": "deepseek",
+  "usd_reserved_per_send": "0.01"
+}

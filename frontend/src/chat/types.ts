@@ -8,6 +8,28 @@ export type DialogueAttachment = {
   filename: string;
 };
 
+export type OutputIdentity = {
+  output_id: string;
+  turn_id: string;
+  thread_id: string;
+  task_id: string;
+  revision: number;
+  control_version: number;
+  run_epoch: number;
+  result_hash: string;
+};
+
+export type DisplayDelivery = OutputIdentity & {
+  receipt_key: string;
+  corrections: Array<{
+    output_id: string;
+    questions: Array<{ subject: string; question: string }>;
+    facts: { displayed?: object; audio_progress?: object; audio_ended?: object };
+  }>;
+};
+
+export type AudioDelivery = OutputIdentity & { audio_sha256: string; sentence_id: string };
+
 export type DialogueMessage = {
   id: string;
   role: "user" | "assistant" | "system";
@@ -15,6 +37,7 @@ export type DialogueMessage = {
   createdAt: number;
   turnId?: string;
   speakerName?: string;
+  delivery?: DisplayDelivery;
   attachments?: DialogueAttachment[];
   interrupted?: boolean;
 };
@@ -47,6 +70,8 @@ export type Report = {
 };
 
 export type SpeechSentence = {
+  parts?: { id: string; text: string }[];
+  partNumber?: number;
   turn_id: string;
   id: string;
   text: string;
@@ -55,8 +80,11 @@ export type SpeechSentence = {
 export type BackendState = "idle" | "thinking" | "working";
 
 export type ChatEvent =
+  | ({ type: "chat.audio" } & SpeechSentence)
+  | { type: "chat.text"; turn_id: string; text: string; task_pending?: boolean; hidden_turns?: string[]; delivery?: DisplayDelivery }
   | { type: "avatar_action"; turn_id: string; sentence_id: string; action_id: string }
-  | { type: "turn"; turn_id: string }
+  | { type: "turn"; turn_id: string; preserve_playback?: boolean }
+  | { type: "playback.stop"; turn_id: string; reason: "safeword" | "request" }
   | { type: "status"; state: string; label?: string }
   | { type: "tool"; name: string; status: string }
   | ({ type: "speech.sentence" } & SpeechSentence)
@@ -88,6 +116,7 @@ export type InterruptedTurn = {
 };
 
 export interface ChatSendPayload {
+  localRequestId?: string;
   mode: AppMode;
   avatarActionIds?: string[];
   personaId?: string;

@@ -213,11 +213,20 @@ async def add_utterance(
     text: str,
     interrupted: bool = False,
     attachments: list[dict] | None = None,
+    *,
+    once: bool = False,
 ):
     if role == "assistant" and not text.strip():
         return
     async with _get_lock():
         db = _db()
+        if once:
+            async with db.execute(
+                "SELECT 1 FROM utterances WHERE thread_id=? AND turn_id=? AND role=?",
+                (thread_id, turn_id, role),
+            ) as cursor:
+                if await cursor.fetchone():
+                    return
         await db.execute(
             "INSERT INTO utterances "
             "(thread_id, turn_id, role, text, interrupted, attachments, created_at) "
@@ -233,6 +242,17 @@ async def add_utterance(
             ),
         )
         await db.commit()
+
+
+async def assistant_utterance(thread_id: str, turn_id: str) -> str | None:
+    async with _get_lock():
+        cursor = await _db().execute(
+            "SELECT text FROM utterances WHERE thread_id=? AND turn_id=? AND role='assistant' ORDER BY id DESC LIMIT 1",
+            (thread_id, turn_id),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+    return row["text"] if row else None
 
 
 async def mark_interrupted(

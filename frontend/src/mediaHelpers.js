@@ -1,4 +1,4 @@
-export const API_BASE = "http://127.0.0.1:8000";
+export const API_BASE = import.meta.env?.VITE_XIAOXUN_LOCAL === "1" ? "" : "http://127.0.0.1:8000";
 
 const MEDIA_REF = /^media:m_[A-Za-z0-9_-]+$/;
 

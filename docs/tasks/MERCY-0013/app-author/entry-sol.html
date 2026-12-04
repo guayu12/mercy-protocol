@@ -1,0 +1,8 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>和小寻试聊</title>
+<style>body{background:#faf8f3;color:#302e29;font:18px/1.7 system-ui,sans-serif;max-width:30em;margin:10vh auto;padding:24px}button{font:inherit;color:white;background:#36594b;border:0;border-radius:8px;padding:8px 18px;cursor:pointer}</style>
+<h1>和小寻试聊 · GPT-6.2-SOL</h1>
+<p>这次由 OpenAI 的 GPT-6.2-SOL 和你对话，沿用小寻的角色与阶跃声音。点击进入会开始独立的 GPT 对话。你主动发送的文字和这次试聊最近的对话会发送给 OpenAI。询问调查结论时，还会发送本轮问题和已核实的事实。</p>
+<p>项目开发与测试使用的所有模型共享每日 US$30 费用上限，按美国太平洋时间（America/Los_Angeles）的自然日计算。每次请求发送前按预计费用上界预留，失败、超时或发送状态不明时保留该笔预留。当日余额不足以覆盖下一次请求时，系统会提示并停止发送该请求。</p>
+<p>选择阶跃朗读时，阶跃会收到当前回复中要朗读的文字。长回复可分段播放，可随时停止或切换本地声音。</p>
+<button id="enter">同意 GPT 对话与阶跃朗读并进入</button>
+<script>document.getElementById("enter").onclick=()=>{const thread=THREAD_JSON;localStorage.setItem("mercy.threadId",thread);localStorage.setItem("mercy.stepConsent."+thread,"1");localStorage.setItem("mercy.stepLongConsent."+thread,"1");location.assign("/?xiaoxunPilot=1")}</script></html>

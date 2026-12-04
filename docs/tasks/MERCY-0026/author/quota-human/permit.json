@@ -1,0 +1,27 @@
+{
+  "audience": "human",
+  "reserved_usd": "0.03",
+  "original_permit": "docs/tasks/MERCY-0026/author/quota-human/permit.json",
+  "slots": [
+    24,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66
+  ]
+}

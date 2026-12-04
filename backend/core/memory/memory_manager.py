@@ -4,7 +4,7 @@ import threading
 from datetime import datetime
 from typing import List, Optional
 
-from core.models import provider_key
+from core.models import metered_embedding_function, provider_key
 
 # Separate collection name: the previous collection was built with Chroma's
 # local ONNX embedder (384-dim), which is incompatible with OpenAI vectors.
@@ -44,9 +44,7 @@ class MemoryManager:
 
                 self.chroma_client = chromadb.PersistentClient(path=self.db_path)
             if self.collection is None or fingerprint != self._key_fingerprint:
-                from chromadb.utils.embedding_functions import OpenAIEmbeddingFunction
-
-                embedding_function = OpenAIEmbeddingFunction(
+                embedding_function = metered_embedding_function(
                     api_key=key[0],
                     model_name=os.environ.get(
                         "OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"

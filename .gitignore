@@ -9,6 +9,7 @@ __pycache__/
 venv/
 
 # Runtime data
+runtime-logs/
 *.db
 *.db-shm
 *.db-wal
@@ -24,3 +25,9 @@ frontend/public/live2d/
 # OS / editor
 .DS_Store
 .idea/
+
+# Local trial receipts and shared spending state
+docs/tasks/**/quota-*/*
+!docs/tasks/**/quota-*/permit.json
+docs/tasks/**/human-budget/*
+!docs/tasks/**/human-budget/policy.json

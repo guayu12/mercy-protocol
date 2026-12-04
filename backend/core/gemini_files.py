@@ -11,6 +11,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from core import xiaoxun_human_budget as budget
+
 from core.models import provider_key
 from core.provider_errors import is_api_key_invalid_body
 
@@ -25,6 +27,7 @@ UPLOAD_CHUNK_SIZE = 1024 * 1024
 PROCESSING_POLL_INTERVAL = 2
 PROCESSING_TIMEOUT = 180
 HTTP_TIMEOUT = httpx.Timeout(connect=20, read=120, write=120, pool=20)
+ROOT = Path(__file__).resolve().parents[2]
 
 _analyze_locks: dict[str, asyncio.Lock] = {}
 _analyze_lock_refs: dict[str, int] = {}
@@ -341,19 +344,24 @@ async def ask(
         }
         if processing is not None:
             media_input["processing"] = processing
+        if model != "gemini-3.8-flash":
+            raise budget.BudgetUnavailable("当前 Gemini 媒体模型缺少费用上界。")
+        # Interactions can meter the referenced media independently of its URI length.
+        # Use the entire configured model context and maximum output, including thinking.
+        max_input, max_output, *_ = budget.TEXT_RATES[model]
+        micros = budget.text_cost_micros(model, max_input, max_output)
+        body = {"model": model, "store": False,
+                "input": [media_input, {"type": "text", "text": prompt}]}
+        reservation = await asyncio.to_thread(
+            budget.reserve_micros, budget.configured(ROOT), "gemini",
+            budget.sdk_identity("gemini", json.dumps(body, sort_keys=True).encode()), micros)
+        logging.getLogger(__name__).info("Gemini generation budget reserved (%s)", reservation)
         response = await _request(
             request_client,
             "POST",
             INTERACTIONS_URL,
             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json={
-                "model": model,
-                "store": False,
-                "input": [
-                    media_input,
-                    {"type": "text", "text": prompt},
-                ],
-            },
+            json=body,
         )
         _check_response(
             response,

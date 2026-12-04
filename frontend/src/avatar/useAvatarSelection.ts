@@ -1,18 +1,19 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AppMode } from "../chat/types";
 import { BUILTIN_AVATARS, DEFAULT_AVATAR_ID } from "./registry";
 import type { AvatarCapabilities, AvatarProfile } from "./types";
 
 type Selection = { profile: AvatarProfile; mode: AppMode; generation: number; restoring?: boolean; previewOnly?: boolean };
 
-export function useAvatarSelection(initialMode: AppMode) {
+export function useAvatarSelection(initialMode: AppMode, localCompanion = false) {
+  const defaultProfile = BUILTIN_AVATARS.find(p => p.id === (localCompanion ? "xiaoxun" : DEFAULT_AVATAR_ID))!;
   const [request, setRequest] = useState<Selection>(() => {
     const params = new URLSearchParams(location.search);
     const preview = params.get("xiaoxunPilot") === "1" || !!params.get("xiaoxunManifest");
-    const saved = preview ? "xiaoxun" : localStorage.getItem("mercy.avatarId");
+    const saved = localCompanion || preview ? "xiaoxun" : localStorage.getItem("mercy.avatarId");
     const profile = BUILTIN_AVATARS.find(p => p.id === saved && p.availability !== "coming-soon")
-      ?? BUILTIN_AVATARS.find(p => p.id === DEFAULT_AVATAR_ID)!;
-    return { profile, mode: initialMode, generation: 0, previewOnly: preview };
+      ?? defaultProfile;
+    return { profile, mode: initialMode, generation: 0, previewOnly: localCompanion || preview };
   });
   const initial = useRef(request);
   const current = useRef(request);
@@ -33,12 +34,17 @@ export function useAvatarSelection(initialMode: AppMode) {
   }
 
   function select(profile: AvatarProfile, mode: AppMode) {
-    if (profile.availability === "coming-soon") return;
+    if (profile.availability === "coming-soon" || (localCompanion && profile.personaId !== "xiaoxun")) return;
     const pending = current.current;
     if (profile === pending.profile && profile.variants?.[mode] === profile.variants?.[pending.mode] && !error) return;
     setError("");
     begin(profile, mode);
   }
+
+  useEffect(() => {
+    // A general build can discover a dedicated pilot from its capabilities response.
+    if (localCompanion && current.current.profile.personaId !== "xiaoxun") begin(defaultProfile, initialMode);
+  }, [localCompanion, initialMode, defaultProfile]);
 
   // Callbacks belong to the request that mounted the asset, including during rollback.
   function onReady(caps: AvatarCapabilities) {
@@ -46,7 +52,7 @@ export function useAvatarSelection(initialMode: AppMode) {
     committed.current = request;
     setLoaded(true);
     setCapabilities(caps);
-    if (!request.previewOnly && request.profile.source === "builtin") localStorage.setItem("mercy.avatarId", request.profile.id);
+    if (!localCompanion && !request.previewOnly && request.profile.source === "builtin") localStorage.setItem("mercy.avatarId", request.profile.id);
   }
 
   function onError(reason: string) {
@@ -59,9 +65,8 @@ export function useAvatarSelection(initialMode: AppMode) {
     if (previous.profile !== request.profile ||
         previous.profile.variants?.[previous.mode] !== request.profile.variants?.[request.mode]) {
       begin(previous.profile, previous.mode, true);
-    } else if (request.profile.id !== DEFAULT_AVATAR_ID) {
-      const fallback = BUILTIN_AVATARS.find(p => p.id === DEFAULT_AVATAR_ID && p.availability !== "coming-soon");
-      if (fallback) begin(fallback, request.mode, true);
+    } else if (request.profile !== defaultProfile) {
+      begin(defaultProfile, request.mode, true);
     }
   }
 

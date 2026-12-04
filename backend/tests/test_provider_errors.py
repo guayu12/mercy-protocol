@@ -1,4 +1,7 @@
+import json
+
 import httpx
+import openai
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
@@ -93,6 +96,65 @@ async def test_chat_sse_and_log_redact_provider_error(monkeypatch):
         assert "LeakyError" in log
     finally:
         main.log_bus.unsubscribe(queue)
+
+
+def _upstream_response(status):
+    return httpx.Response(status, request=httpx.Request("POST", "https://example.invalid"))
+
+
+def _upstream_http_error(status):
+    response = _upstream_response(status)
+    return httpx.HTTPStatusError(
+        "Upstream returned an error", request=response.request, response=response
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "message", "overload"),
+    [
+        pytest.param(
+            openai.InternalServerError(
+                "Upstream unavailable", response=_upstream_response(503), body=None
+            ),
+            "模型服务出错", True, id="sdk-503",
+        ),
+        pytest.param(_upstream_http_error(503), "模型服务出错", True, id="http-503"),
+        pytest.param(_upstream_http_error(401), "key 无效", False, id="http-401"),
+        pytest.param(_upstream_http_error(403), "无权使用该模型", False, id="http-403"),
+        pytest.param(_upstream_http_error(404), "模型不存在或无权使用", False, id="http-404"),
+        pytest.param(_upstream_http_error(429), "请求太频繁", False, id="http-429"),
+        pytest.param(_upstream_http_error(500), "模型服务出错", False, id="http-500"),
+        pytest.param(httpx.ReadTimeout("Timed out waiting for HTTP 503"), "网络失败", False, id="timeout"),
+        pytest.param(httpx.ConnectError("Unreachable"), "网络失败", False, id="offline"),
+    ],
+)
+async def test_chat_sse_only_labels_explicit_503_as_overload(monkeypatch, error, message, overload):
+    import main
+
+    async def no_links(*_args):
+        return None
+
+    async def failed_query(*_args):
+        raise error
+        yield
+
+    monkeypatch.setattr(main, "_register_message_links", no_links)
+    monkeypatch.setattr(main, "process_query", failed_query)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+    ) as client:
+        response = await client.post("/api/chat", json={"message": "hello"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    line, blank = response.text.splitlines()
+    assert line.startswith("data: ")
+    assert blank == ""
+    expected = {"type": "error", "message": f"模型调用失败：{message}"}
+    if overload:
+        expected["reason"] = "service_overload"
+    assert json.loads(line.removeprefix("data: ")) == expected
 
 
 @pytest.mark.asyncio

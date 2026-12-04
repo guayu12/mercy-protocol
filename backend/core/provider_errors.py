@@ -6,6 +6,7 @@ import httpx
 import openai
 
 from core.models import ModelConfigError
+from core import xiaoxun_human_budget as budget
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,9 @@ def _has_invalid_api_key(error: Exception) -> bool:
 
 
 def classify(error: Exception) -> ProviderError:
+    cost_error = budget.budget_error(error)
+    if cost_error:
+        return ProviderError("daily_model_budget", str(cost_error))
     status = _status(error)
     code = _code(error)
     if status == 404 or code == "model_not_found":

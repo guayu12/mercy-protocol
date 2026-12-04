@@ -10,6 +10,7 @@ export async function consumeSseChatStream(
   response: Response,
   handlers: ChatTransportHandlers,
   signal: AbortSignal,
+  requireTerminalEvent = false,
 ): Promise<void> {
   if (!response.body) {
     throw new Error("Chat response did not include a stream.");
@@ -17,6 +18,7 @@ export async function consumeSseChatStream(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let terminal = false;
 
   const dispatch = (chunk: string) => {
     const data = chunk
@@ -26,7 +28,9 @@ export async function consumeSseChatStream(
       .join("\n");
     if (!data || signal.aborted) return;
     try {
-      handlers.onEvent(JSON.parse(data) as ChatEvent);
+      const event = JSON.parse(data) as ChatEvent;
+      terminal ||= event.type === "done" || event.type === "error";
+      handlers.onEvent(event);
     } catch {
       handlers.onMalformedEvent?.();
     }
@@ -45,6 +49,9 @@ export async function consumeSseChatStream(
   }
   buffer += decoder.decode();
   if (buffer.trim()) dispatch(buffer);
+  if (requireTerminalEvent && !terminal && !signal.aborted) {
+    throw new Error("连接中断，回复尚未结束。可以重试这条消息。");
+  }
 }
 
 /**
@@ -64,6 +71,7 @@ export const investigationSseTransport: ChatTransport = {
       signal,
       body: JSON.stringify({
         message: payload.message,
+        ...(payload.localRequestId ? {local_request_id: payload.localRequestId} : {}),
         mode: payload.mode,
         avatar_action_ids: payload.avatarActionIds,
         persona_id: payload.personaId,
@@ -76,8 +84,22 @@ export const investigationSseTransport: ChatTransport = {
       }),
     });
     if (!response.ok) {
-      throw new Error(`Chat request failed: ${response.status}`);
+      const body = await response.json().catch(() => null);
+      const detail: unknown = body?.detail;
+      let reason = "";
+      if (detail === "this_instance_requires_xiaoxun_chat") {
+        reason = "此实例只接受小寻的聊天请求。";
+      } else if (detail === "local_chat_requires_text_and_registered_images") {
+        reason = "小寻接受 1 至 8000 字的消息，最多可附 20 项已登记的附件。";
+      } else if (typeof detail === "string") {
+        reason = detail.slice(0, 400);
+      } else if (Array.isArray(detail)) {
+        reason = detail.slice(0, 3).filter(issue => issue && typeof issue.msg === "string")
+          .map(issue => `${Array.isArray(issue.loc) ? issue.loc.slice(1).join(".") : ""} ${issue.msg}`.trim())
+          .join("；").slice(0, 400);
+      }
+      throw new Error(`发送失败（HTTP ${response.status}）${reason ? "：" + reason : "，请稍后重试。"}`);
     }
-    await consumeSseChatStream(response, handlers, signal);
+    await consumeSseChatStream(response, handlers, signal, Boolean(payload.localRequestId));
   },
 };

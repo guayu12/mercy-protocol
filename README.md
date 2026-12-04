@@ -100,19 +100,14 @@ When `backend/data/profiles.json` exists, it takes precedence over the `.env`
 In profile mode, `.env` model selections are ignored, while API keys remain
 environment-based.
 
-On Windows, do not pipe or redirect `python main.py` (or any `--reload` start)
-in PowerShell, e.g. `| Tee-Object` or `> log.txt`: on each reload uvicorn sends
-Ctrl+C to the whole console, PowerShell treats it as the user's and stops the
-backend. To keep a log file, start it through `cmd` and follow the log from
-PowerShell:
-
-```powershell
-cmd /c "venv\Scripts\python main.py > log.txt 2>&1"
-Get-Content log.txt -Wait   # in a second window
-```
-
-With `$ErrorActionPreference = 'Stop'`, `2>&1` also aborts at startup, because
-PowerShell turns the first uvicorn log line on stderr into a terminating error.
+The backend writes managed local logs. Use `MERCY_LOG_MODE=debug` during
+diagnosis, `normal` for ordinary operation, and `release` for distribution.
+Set this environment variable before launch. For a direct release launch, use
+`python -m uvicorn main:app --log-level warning --no-access-log` so the
+server supervisor also observes the release threshold. On Windows, launch the
+backend directly without piping the reload console through PowerShell. Read
+the managed logs under the app's data directory. See the [project logging
+standard](docs/runtime-logging.md) for event levels, privacy and retention.
 
 System environment API keys override `.env` keys and cannot be changed in the
 configuration UI (the API returns HTTP 409); update those keys in the operating
@@ -207,6 +202,32 @@ npm ci                      # install the locked dependency versions
 npm run dev                 # web: http://localhost:1420
 npm run tauri dev           # or: native desktop window
 ```
+
+### Xiaoxun companion
+
+After installing the backend and frontend dependencies above, run the companion
+from the repository root. The local launcher builds the same-origin web app,
+creates a dedicated instance directory and prints its loopback URL.
+
+```sh
+backend/venv/bin/python -B docs/tasks/MERCY-0003/author/start.py --official-reads off
+```
+
+For an existing DeepSeek deployment, use the configured lite conversation
+profile (`deepseek:deepseek-flash@none`), its local API key, and the deployment's
+shared spending ledger. All model providers draw on the same US$30 daily
+allowance, measured in `America/Los_Angeles`. The operator supplies the
+existing issued ledger and receipts under
+`docs/tasks/MERCY-0048/coord/human-budget/` when moving the deployment.
+A source checkout contains the policy template. A missing ledger blocks
+billable requests.
+
+```sh
+backend/venv/bin/python -B docs/tasks/MERCY-0013/app-author/start.py human --chat-model deepseek-flash
+```
+
+Open `/deepseek.html` on the printed port. To reopen the same conversation,
+supply `--resume` with the previous instance directory and reuse its port.
 
 ## Local validation
 

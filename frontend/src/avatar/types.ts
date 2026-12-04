@@ -1,10 +1,11 @@
 import type { ComponentType } from "react";
-import type { AppMode } from "../chat/types";
+import type { AppMode, AudioDelivery } from "../chat/types";
 import type { AvatarState, Framing, LightingPreset, Quality, VrmPresentation } from "./AvatarEngine";
 import type { VisemeCue } from "./lipsync";
 
 export interface Speech {
   audioUrl: string;
+  delivery?: AudioDelivery;
   visemes: VisemeCue[];
 }
 

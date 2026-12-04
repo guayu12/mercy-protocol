@@ -1,13 +1,20 @@
 import asyncio
 import hashlib
+import json
+import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
+import httpx
 import openai
 from langchain_openai import ChatOpenAI
 
 from core.usage_stats import UsageCallback
+from core import runtime_logs, xiaoxun_human_budget as budget
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @dataclass(frozen=True)
@@ -77,6 +84,8 @@ def api_kind(spec: ModelSpec) -> Literal["chat", "responses"]:
 
 
 def is_transient(error: Exception) -> bool:
+    if budget.budget_error(error):
+        return False
     return (
         isinstance(
             error,
@@ -305,6 +314,62 @@ def validate_config() -> None:
     pdf_max_pages()
 
 
+def meter_sdk_request(request, provider, model):
+    url = request.url
+    hosts = {"openai": "api.openai.com", "deepseek": "api.deepseek.com"}
+    if (request.method != "POST" or url.scheme != "https" or url.host != hosts[provider]
+            or url.port not in {None, 443} or url.username or url.password):
+        raise budget.BudgetUnavailable("无法按当前供应商价格核算此模型请求。")
+    body = json.loads(request.content)
+    if not isinstance(body, dict) or body.get("model") != model:
+        raise budget.BudgetUnavailable("实际模型与计费配置不一致。")
+    if provider == "openai" and url.path == "/v1/embeddings":
+        rates_per_hundred_tokens = {"text-embedding-3-small": 2, "text-embedding-3-large": 13,
+                                    "text-embedding-ada-002": 10}
+        values = body.get("input")
+        values = [values] if isinstance(values, str) else values
+        if (model not in rates_per_hundred_tokens or not isinstance(values, list) or not values
+                or any(not isinstance(value, str) for value in values)):
+            raise budget.BudgetUnavailable("此嵌入模型或输入缺少费用上界。")
+        estimate = (len(request.content) * rates_per_hundred_tokens[model] + 99) // 100
+    else:
+        if url.path not in {"/v1/chat/completions", "/chat/completions", "/v1/responses", "/responses"}:
+            raise budget.BudgetUnavailable("当前模型接口缺少费用上界。")
+        if (body.get("service_tier", "default") != "default"
+                or any(tool.get("type") != "function" for tool in body.get("tools", []))
+                or model not in budget.TEXT_RATES):
+            raise budget.BudgetUnavailable("当前模型、工具或处理档位缺少费用上界。")
+        max_input, max_output, *_ = budget.TEXT_RATES[model]
+        # Media tokens and provider-retained history cannot be bounded by the JSON bytes alone.
+        def remote_context(value):
+            if isinstance(value, dict):
+                return (value.get("type") in {"image_url", "input_image", "input_file", "input_audio"}
+                        or any(remote_context(child) for child in value.values()))
+            return isinstance(value, list) and any(remote_context(child) for child in value)
+
+        inputs = (max_input if remote_context(body) or body.get("previous_response_id") or body.get("conversation")
+                  else min(max_input, len(request.content) + 1024))
+        outputs = body.get("max_output_tokens", body.get("max_completion_tokens", body.get("max_tokens", max_output)))
+        candidates = body.get("n", 1)
+        if type(candidates) is not int or candidates < 1:
+            raise budget.BudgetUnavailable("模型候选数无效。")
+        estimate = candidates * budget.text_cost_micros(model, inputs, outputs)
+    identity = budget.sdk_identity(provider, request.content)
+    reservation = budget.reserve_micros(budget.configured(ROOT), provider, identity, estimate)
+    runtime_logs.event(logging.INFO, "model.cost_reserved", reservation_id=reservation, provider=provider,
+                       model=model, amount_micros=estimate)
+
+
+def metered_embedding_function(**options):
+    from chromadb.utils.embedding_functions import OpenAIEmbeddingFunction
+
+    embedder = OpenAIEmbeddingFunction(**options)
+    client = httpx.Client(trust_env=False, follow_redirects=False,
+                          event_hooks={"request": [lambda request: meter_sdk_request(request, "openai", embedder.model_name)]})
+    embedder.client = embedder.client.with_options(http_client=client, max_retries=0)
+    return embedder
+
+
 def get_llm(
     role: str,
     tier: str = "normal",
@@ -336,14 +401,23 @@ def get_llm(
         raise ModelConfigError(f"MODEL_{role.upper()}: no timeout is configured")
 
     base_url = _base_url(spec.provider)
+    def meter(request):
+        meter_sdk_request(request, spec.provider, spec.model)
+
+    async def async_meter(request):
+        await asyncio.to_thread(meter, request)
+
     options = {
         "model": spec.model,
         "api_key": key[0],
         "base_url": base_url,
         "streaming": True,
         "stream_usage": True,
-        "max_retries": 1,
+        "max_retries": 0,
         "timeout": ROLE_TIMEOUTS[timeout_role],
+        "http_client": httpx.Client(follow_redirects=False, trust_env=False, event_hooks={"request": [meter]}),
+        "http_async_client": httpx.AsyncClient(follow_redirects=False, trust_env=False,
+                                                event_hooks={"request": [async_meter]}),
         "callbacks": [
             UsageCallback(
                 "research_max" if role == "research" and tier == "max" else role,
@@ -362,6 +436,8 @@ def get_llm(
         options["reasoning"] = {"effort": spec.effort}
     if max_tokens is not None:
         options["max_tokens"] = max_tokens
+    if spec.provider == "openai":
+        options["service_tier"] = "default"
     return ChatOpenAI(**options)
 
 
